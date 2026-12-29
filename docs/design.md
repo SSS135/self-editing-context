@@ -2,8 +2,8 @@
 
 ## Flow
 
-1. `turn.step` reads the size of each conversation from the request's usage. `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is one value for the whole process, so it is put at the lowest line any conversation waits for; a conversation below its own line answers `{ skip }`. While another one holds the threshold down, a conversation goes by its last known size, so its edit can come one tool result late.
-2. `session.compact` (`auto`) writes the transcript without system prompt, tools and skills, then spawns a `fork` agent. The fork has the same model, context and tool list, so its first request reads the parent's context from cache.
+1. `turn.step` reads the size of each conversation from the request's usage and appends a reminder that only the model reads.
+2. `edit_context` (or `/edit-context`) asks for an edit. A mod can only replace the conversation in a compaction, so `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` goes to 1 until Claude Code has come, then back. The value is one for the whole process: another conversation that comes meanwhile answers `{ skip }`, unless it is nearly full. `session.compact` writes the transcript without system prompt, tools and skills, then spawns a `fork` agent. The fork has the same model, context and tool list, so its first request reads the parent's context from cache.
 3. The fork edits the file with file tools and the shell. `classic.SubagentStop` checks it and sends problems back to the same fork.
 4. The hook returns the rows. Untouched rows go back with their `handle`, changed rows are rebuilt.
 
@@ -15,12 +15,15 @@
 | Edit and Write only on the working file. The shell is not restricted beyond the session's permission rules | A script is by far the fastest way to edit the file |
 | Messages are protected by the prompt only | Owner decision |
 | The check covers structure: JSON, known ids, order, roles, call and result pairs, no empty text, smaller than before | Whether a cut was right cannot be checked by a rule |
-| No size target | Owner decision: trim what is useless, mostly tool calls and outputs |
+| No size target; the fork may replace everything up to the current work by one short account | Told to leave messages alone and to write a note per removed stretch, it left about 79% of what earlier edits had kept, and notes piled up. See "Instructions" |
 | The wait is split into short calls of a hidden tool | A hook has a few seconds of its own time; a call in flight does not count, a sleep does |
 | A response with several calls goes back as one row once any row of it was changed | A changed row no longer belongs to its old response; Claude Code then replaced the result of the call by "Tool result missing due to internal error" |
-| The next line is raised by the size of the lists sent again | After an edit Claude Code sends its tool, agent and skill lists again, often only with the second request (17k to 27k tokens). Estimated at 2.5 characters per token, measured on one run |
+| Claude decides when, there is no edit by growth | Owner decision, 2026-12-29. The automatic edit at every 100k (version 0.1) cost 25% more than plain Claude Code in the first benchmark chain and cut in the middle of work |
+| Reminders like Freehand's: every 100k of growth, once at 85%, mildly worded | Owner decision. Claude does not see its context size |
+| A full context gets Claude Code's own summary | Owner decision |
+| Growth counts from the second request after an edit | Claude Code sends its tool, agent and skill lists again with that one (17k to 27k tokens) |
+| At load the threshold is reset to what the settings' `env` holds | The process's value outlives a reload in the middle of an edit, and version 0.1 left its own behind: after an upgrade by `/reload-plugins` Claude Code then summarized at 6% (twice in 3 reads; none with the reset) |
 | A cancelled fork is stopped from a timer | A hook the user interrupted can make no more calls |
-| After a failure: context unchanged, next try after another `every` tokens | A failing edit would otherwise repeat on every step |
 
 ## What an edit loses
 
@@ -43,17 +46,30 @@ Three paired runs on Opus 5.6: a log-reading session of about 107k tokens (about
 
 The quiz is too easy to rank the arms. It asks for facts, not for the quality of further work, and these sessions held very little thinking.
 
-An edit at 100k has to free about 36% to pay for its cache write within the next 100k of growth, about 22% within two (979 past stretches, without the fork's own cost). `log.jsonl` holds what is needed to check real edits: `tokensBefore` and the `size after` line.
+With version 0.1 an edit at 100k had to free about 36% to pay for its cache write within the next 100k of growth, about 22% within two (979 past stretches, without the fork's own cost). `log.jsonl` holds what is needed to check real edits: `tokensBefore` and the `size after` line.
 
 Subagents: a background Opus subagent at the normal 100k setting went from 118k to 36k tokens in the middle of its work, and its list of findings was complete.
 
 Lost thinking: four register puzzles, first half solved step by step, then the last part. With no edit, with a context edit (about 121k to 55k tokens) and with only the thinking removed, all 12 final answers were right. Claude had written its result of the first half in a visible message, so this shows that an edit keeps such results, not what happens to one that exists only in thinking. The final reply took 440 to 570 thinking tokens after an edit against 120 to 140 without one, so part of the work was done again. An earlier version that forbade writing them was stopped by Claude's safeguards; there the copies without thinking worked everything out again and were right.
 
-## Open: an edit that did not start
+## Instructions
 
-2026-12-29, one session (Opus 5.6, 400k window): due at 217k, edited only at 367k, which is Claude Code's threshold without `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, although the variable held the right value (58). Not reproduced with: the mod loaded after the start, a native `/compact` before that, `/edit-context` before the growth, a fixed 400k window. The log line `edit did not start` is there to catch the next case.
+2026-12-29, four saved contexts of two real sessions, Opus 5.6, one run each. Characters left by the old instructions and by the shorter ones ("remove, shorten, merge or reorganize anything"):
 
-## Real edits so far
+| Context | Old | Shorter |
+|---|---|---|
+| A, 276k characters | 44% | 15% |
+| B, 347k | 40% | 26% |
+| C, 441k | 28% | 7% |
+| D, 343k | 57% | 17% |
+
+All eight files were valid. The user's messages stayed in their own words, in place or quoted in the account. Of the names and numbers the sessions used later, 17, 16, 38 and 29 were gone with the old instructions and 23, 28, 56 and 55 with the shorter ones, out of 805 to 1,660; most are code words, some are paths Claude would have to look up again. One run per context: no measure of spread.
+
+## Version 0.1
+
+Automatic edits at every 100k of growth. The numbers above "Instructions" and those below are from it.
+
+### Real edits
 
 2026-12-29, 18 edits in three sessions (9 main, 9 subagents), all valid on the first attempt: 116k to 371k tokens before; pause 42 to 148 s, median 64; freed 21 to 77%, median 51 (17 measured), 4 below 36%, 1 below 22%. Three forks wrote most of the context to the cache again instead of reading it.
 

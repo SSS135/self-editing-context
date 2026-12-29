@@ -73,14 +73,6 @@ export function pictures(api: readonly ApiMessage[], rows: readonly Row[]): Pict
   return out
 }
 
-/** Characters the engine sends beside the rows' own text: tool, agent and skill lists, reminders. */
-export function besideRows(api: readonly ApiMessage[], rows: readonly Row[]): number {
-  const sent = api.flatMap((m) => (m.role === 'assistant' ? [] : m.content.map((b) => (b.type === 'tool_result' ? textOf(b.content) : b.type === 'text' ? String(b.text ?? '') : '').length)))
-  const own = rows.flatMap((m) => (m.role === 'assistant' ? [] : [m.text.length, ...(m.toolResults ?? []).map((r) => r.text.length)]))
-  const sum = (list: number[]): number => list.reduce((a, b) => a + b, 0)
-  return Math.max(0, sum(sent) - sum(own))
-}
-
 const isEmpty = (m: Row): boolean => !m.text.trim() && !m.toolUses.length && !m.toolResults?.length
 
 export function render(all: readonly Row[], api: readonly ApiMessage[], images: ReadonlyMap<string, string[]>): Doc {
@@ -344,14 +336,11 @@ ${path}
 
 It is a JSON array, one message per line. You already have the conversation in context, so do not read the whole file; go straight to the messages to change. The system prompt, tool definitions, skill lists and project instructions are not in it and stay as they are. An untouched copy is at ${original}
 
-When you stop, the file is checked and becomes the main session's conversation. Decide what that session still needs:
-- Trim or summarize what is useless by now, mostly tool calls and their outputs: old output, superseded file reads, dead ends, repeated status.
-- Keep decisions and their reasons, constraints, open problems, exact paths, names and numbers still in use, and what was tried and failed.
-- Where you remove a stretch, leave its decisions and results in a note on a line of its own: {"id":"note1","role":"note","text":"..."}
+When you stop, the file is checked and becomes the main session's conversation. Make it what that session needs to go on well, and no more: remove, shorten, merge or reorganize anything. Where it is clearer, replace everything up to the current work, notes of earlier edits included, by one short account of where things stand.
+- Keep what the user asked for, key findings, decisions with their reasons, and unfinished work, with the exact paths, names and numbers still needed.
+- Your own words go into notes, each on a line of its own: {"id":"note1","role":"note","text":"..."}
 - Edit or delete a message the user wrote only if you are absolutely sure it is no longer relevant, or if it is a large paste. The user's rules and wishes stay in their own words. The same holds for user messages inside "attached".
-- Leave the newest messages alone.
-- Leave a message fully alone where you can: a changed message loses its images and any thinking after the first change is lost.
-- There is no size to reach. If nothing is useless, leave the file as it is.
+- Leave the newest messages alone. If nothing is useless, leave the file as it is.
 
 Format:
 - Valid JSON, original ids, original order. Notes are the only messages you may add.

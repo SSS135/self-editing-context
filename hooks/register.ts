@@ -1,38 +1,44 @@
-// context-fork: each time a conversation has grown by `every` tokens, a fork of it edits the
-// transcript as a file, and the checked file becomes the conversation. Also in the middle of a turn.
+// context-fork: when Claude or the person asks for it, a fork of the conversation edits the transcript
+// as a file, and the checked file becomes the conversation. Also in the middle of a turn.
 //
 // How it hangs together (docs/design.md has the reasons):
-//   turn.step            reads each loop's size; the auto-compact threshold is put at the lowest line
-//   session.compact      the engine's auto-compaction arrives here and is answered with the edited rows
-//   tool.call edit_context  a hidden tool of this mod: one slice of waiting for the fork
+//   turn.step            reads each conversation's size and reminds Claude of it
+//   tool.call edit_context  Claude asks: the auto-compact threshold goes down until the engine has come
+//   session.compact      the engine's compaction arrives here and is answered with the edited rows
+//   tool.call wait_for_edit  a hidden tool of this mod: one slice of waiting for the fork
 //   classic.SubagentStop checks the file and sends problems back to the same fork
 //   agent.report         ends the wait and keeps the fork's report out of the conversation
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
-import { NOTE_PREFIX, besideRows, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
+import { NOTE_PREFIX, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
 const PLUGIN = 'context-fork'
 const TOOL = 'mcp__context-fork__edit_context'
+const WAIT_TOOL = 'mcp__context-fork__wait_for_edit'
+/** A reminder also comes at this share of the size at which Claude Code compacts by itself, and again only after it was below the second. */
+const NEARLY_FULL = 0.85
+const NOT_NEARLY_FULL = 0.8
+/** A new size counts from the second request after an edit: Claude Code sends its tool and skill lists again with that one. */
+const REQUESTS_TO_SETTLE = 2
 const COMMAND = 'edit-context'
 /** What the command writes after `/compact`: it marks the compaction this mod answers with an edit. */
 const MARK = 'by editing (context-fork)'
-/** From this share of the window on, Claude Code's own compaction may run. */
-const NATIVE_FROM = 0.9
 /** Claude Code keeps this much of the window free and takes the threshold's percent from the rest. */
 const RESERVED = 20_000
+/** From this share of the window on, Claude Code's own compaction runs even while another conversation's edit has lowered the threshold. */
+const OWN_FROM = 0.95
+/** The threshold in percent while an edit is wanted. */
+const LOWERED = '1'
 const MAX_WAIT_MS = 20 * 60_000
 const POLL_MS = 250
-const MISSED_BY = 5000
-/** Measured on the tool, agent and skill lists. */
-const LIST_CHARS_PER_TOKEN = 2.5
 const CANCELLED = 'cancelled'
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'SubagentHandback'])
 
 const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
-/** One conversation: the main one (`main`) or a subagent's id. */
-type Loop = { tokens: number; window: number; line: number; isRebasing: boolean; steps: number; edits: number; beside?: number; missed?: number }
+/** One conversation: the main one (`main`) or a subagent's id. `base`: the size growth is counted from. */
+type Loop = { tokens: number; window: number; base: number; settling: number; isWarned: boolean; isAsked: boolean; steps: number }
 type Job = {
   loop: string
   doc: Doc
@@ -50,12 +56,13 @@ type Job = {
   said?: string
 }
 type State = {
-  every: number
   loops: Map<string, Loop>
   saved: Saved
   session: string
   /** The session whose first step was seen. */
   looked: string
+  /** The threshold as the user has it, while an edit has lowered it. */
+  threshold?: { was: string | undefined }
 }
 type Outcome = { rows?: SessionMessage[]; why: string; isError: boolean }
 type Dollar = EngineInterface
@@ -82,13 +89,13 @@ async function record($: Dollar, what: string, data: Record<string, unknown>): P
   await $.fs.write(path, `${before}${JSON.stringify({ time: new Date(await $.clock.now()).toISOString(), what, ...data })}\n`).catch(() => undefined)
 }
 
-type Saved = Record<string, { line: number; isRebasing: boolean }>
+type Saved = Record<string, { base: number; isWarned: boolean }>
 
 /** The counters, kept beside the archive so a resumed session goes on counting where it was. */
 async function loadCounters($: Dollar): Promise<Saved> {
   try {
     const saved: unknown = JSON.parse(await $.fs.read(`${await archiveRoot($)}/counters.json`))
-    return saved && typeof saved === 'object' ? Object.fromEntries(Object.entries(saved).filter(([, x]) => Number.isFinite(x?.line))) : {}
+    return saved && typeof saved === 'object' ? Object.fromEntries(Object.entries(saved).filter(([, x]) => Number.isFinite(x?.base))) : {}
   } catch {
     return {}
   }
@@ -108,7 +115,7 @@ async function engineMode($: Dollar): Promise<unknown> {
   return ((await $.state.get({ plugin: 'engine', key: 'mode' })) as { value?: unknown } | undefined)?.value
 }
 
-/** What Claude Code measures its threshold against: the model's window, or a smaller `autoCompactWindow` from the settings. */
+/** What Claude Code's own compaction goes by: the model's window, or a smaller `autoCompactWindow` from the settings. */
 async function windowOf($: Dollar, agentId: string | undefined): Promise<number> {
   if (agentId === undefined) {
     const { context } = await $.session.usage({ breakdown: 'summary' })
@@ -120,30 +127,38 @@ async function windowOf($: Dollar, agentId: string | undefined): Promise<number>
   return Math.min(agent?.contextWindowSize ?? 200_000, typeof set === 'number' ? set : Infinity) - RESERVED
 }
 
-/** The percent of its window at which this conversation is due; `NATIVE_FROM` at most. */
-const shareOf = (loop: Loop, isPlan: boolean): number => Math.min(NATIVE_FROM * 100, isPlan || loop.isRebasing ? 100 : Math.max(1, Math.ceil((100 * loop.line) / loop.window)))
+/** The engine compacts before a request once the context is past its threshold: 1 percent while someone waits for an edit, else the user's own. */
+async function moveThreshold($: Dollar, state: State): Promise<void> {
+  const isWanted = [...state.loops.values()].some((l) => l.isAsked)
+  if (isWanted && !state.threshold) {
+    state.threshold = { was: await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') }
+    await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', LOWERED)
+  } else if (!isWanted && state.threshold) {
+    const { was } = state.threshold
+    state.threshold = undefined
+    await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', was)
+  }
+}
 
-/** The engine compacts at one share for all conversations: the lowest one. */
-async function moveThreshold($: Dollar, loops: ReadonlyMap<string, Loop>): Promise<void> {
-  if (!loops.size) return
-  const isPlan = (await engineMode($)) === 'plan'
-  const wanted = String(Math.min(...[...loops.values()].map((l) => shareOf(l, isPlan))))
-  if ((await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')) !== wanted) await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', wanted)
+/** A lowered threshold outlives a reload in the middle of an edit, and version 0.1 left its own behind. The process does not say who set it, so only the settings count. */
+async function clearLeftover($: Dollar): Promise<void> {
+  const env = (await $.settings.read({ key: 'env' }).catch(() => undefined)) as Record<string, unknown> | undefined
+  const set = env?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
+  await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', set === undefined ? undefined : String(set))
 }
 
 function loopOf(state: State, key: string, window: number): Loop {
   const known = state.loops.get(key)
   if (known) return known
   const saved = state.saved[key]
-  const made: Loop = { tokens: 0, window, line: Math.min(saved?.line ?? state.every, NATIVE_FROM * window), isRebasing: saved?.isRebasing ?? false, steps: 0, edits: 0 }
+  const made: Loop = { tokens: 0, window, base: saved?.base ?? 0, settling: 0, isWarned: saved?.isWarned ?? false, isAsked: false, steps: 0 }
   state.loops.set(key, made)
   return made
 }
 
-/** The size of the main conversation before its first answer in this process: Claude Code's own estimate. */
-async function estimate($: Dollar): Promise<number> {
-  const { context } = await $.session.usage({ breakdown: 'summary' })
-  return context.tokens ?? context.breakdown?.totalTokens ?? 0
+async function save($: Dollar, state: State, key: string, loop: Loop): Promise<void> {
+  state.saved[key] = { base: loop.base, isWarned: loop.isWarned }
+  await saveCounters($, state.saved)
 }
 
 /** Reads the counters again when /clear or /resume bound another session. A resumed one without counters counts from where it is. */
@@ -153,12 +168,12 @@ async function follow($: Dollar, state: State): Promise<void> {
     state.session = id
     state.saved = await loadCounters($)
     state.loops.clear()
+    await moveThreshold($, state)
   }
   if (state.looked === id) return
   const main = loopOf(state, 'main', await windowOf($, undefined))
   const messages = await $.session.messages()
-  if (!state.saved.main && Array.isArray(messages) && messages.some((m) => m.role === 'assistant')) main.isRebasing = true
-  await moveThreshold($, state.loops)
+  if (!state.saved.main && Array.isArray(messages) && messages.some((m) => m.role === 'assistant')) main.settling = 1
 }
 
 /** Tells the person what was cut: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
@@ -171,22 +186,22 @@ async function tell($: Dollar, text: string, agentId: string | undefined): Promi
   $.ui.toast(`Context of ${agent?.name ?? agent?.description ?? 'a subagent'} edited: ${text}`)
 }
 
-async function measureBeside($: Dollar, agentId: string | undefined): Promise<number> {
-  const api = await $.session.messages(agentId ? { as: 'api', agentId } : { as: 'api' })
-  const rows = await $.session.messages(agentId ? { agentId } : {})
-  return Array.isArray(api) && Array.isArray(rows) ? besideRows(api as ApiMessage[], rows as SessionMessage[]) : 0
-}
-
-/** Claude Code compacts before a request; one that starts well past the threshold means it did not, and the log then holds what it went by. */
-async function noteMissed($: Dollar, key: string, loop: Loop): Promise<void> {
-  if (loop.missed === loop.line || shareOf(loop, (await engineMode($)) === 'plan') >= NATIVE_FROM * 100) return
-  if (loop.tokens < (shareOf(loop, false) / 100) * loop.window + MISSED_BY) return
-  loop.missed = loop.line
-  const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
-  await record($, 'edit did not start', {
-    loop: key, tokens: loop.tokens, line: loop.line, window: loop.window, percentSet: await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'),
-    engineThreshold: breakdown?.autoCompactThreshold, engineWindow: breakdown?.rawMaxTokens, windowFrom: breakdown?.autocompactSource, isAutoCompactEnabled: breakdown?.isAutoCompactEnabled,
-  })
+/** Claude does not see how full its context is, so it is told at each `every` of growth and once when Claude Code's own compaction is near. */
+async function remind($: Dollar, state: State, key: string, loop: Loop, every: number, agentId: string | undefined): Promise<void> {
+  if (loop.isAsked || loop.settling || (await engineMode($)) === 'plan') return
+  const share = loop.tokens / loop.window
+  const grown = loop.tokens - loop.base
+  let text: string | undefined
+  if (share < NOT_NEARLY_FULL) loop.isWarned = false
+  if (share >= NEARLY_FULL && !loop.isWarned) {
+    loop.isWarned = true
+    text = `Your context holds ${thousands(loop.tokens)} tokens, ${Math.round(100 * share)}% of what fits; at about 100% Claude Code replaces it with a summary. Consider calling ${TOOL} before that.`
+  } else if (share < NEARLY_FULL && grown >= every) text = `Your context holds ${thousands(loop.tokens)} tokens, ${thousands(grown)} more than at the last edit or reminder. If much of it is no longer needed, call ${TOOL} at the next point where a piece of work is finished.`
+  if (!text) return
+  loop.base = loop.tokens
+  await save($, state, key, loop)
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] }, ...(agentId === undefined ? {} : { agentId }) })
+  await record($, 'reminded', { loop: key, tokens: loop.tokens, grown })
 }
 
 async function runFork($: Dollar, job: Job, name: string, attempts: number, abandoned: Set<string>): Promise<void> {
@@ -209,7 +224,7 @@ async function runFork($: Dollar, job: Job, name: string, attempts: number, aban
       break
     }
     // A sleep counts against a hook's own seconds, a call in flight does not: each call waits a slice.
-    const waited = await $.tool.call({ tool: TOOL, job: name })
+    const waited = await $.tool.call({ tool: WAIT_TOOL, job: name })
     if (job.isCancelled) break
     if (waited.deny !== undefined || waited.isError) {
       job.failure = `waiting for the fork failed: ${waited.deny ?? waited.text ?? ''}`
@@ -277,11 +292,11 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
 export const register: Register = (on, options) => {
   const every = Math.max(1000, Number(options.every) || 100_000)
   const attempts = Math.max(1, Math.floor(Number(options.attempts) || 10))
-  const loops = new Map<string, Loop>()
+  const loops: State['loops'] = new Map()
   const jobs = new Set<Job>()
   /** Forks of cancelled edits, until they are stopped. */
   const abandoned = new Set<string>()
-  const state: State = { every, loops, saved: {}, session: '', looked: '' }
+  const state: State = { loops, saved: {}, session: '', looked: '' }
   /** An edit the person asked for with the command, and what came of it. */
   let request: { said: string } | undefined
 
@@ -289,8 +304,15 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.tool.register({ name: 'edit_context', description: 'Internal to the context-fork plugin.', isDeferred: true })
+    await $.tool.register({ name: 'wait_for_edit', description: 'Internal to the context-fork plugin.', isDeferred: true })
+    await $.tool.register({
+      name: 'edit_context',
+      description: 'Clears your own context: a fork of this conversation removes or shortens what is useless by now (old command output, file reads, finished work) and keeps requirements, findings, decisions and open work. It runs before your next step; then you go on with the smaller context. Call it when a piece of work is finished and the next one does not need its details, not in the middle of one. Each edit costs about as much as 40 further steps save, so not after every small task. State results you still need in a message first: earlier thinking is lost.',
+      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+      isDeferred: false,
+    })
     await $.command.register({ name: COMMAND, description: 'Let a fork of this session trim what is useless by now from the context', isTerminalOnly: true })
+    await clearLeftover($)
     await follow($, state)
     $.clock.every(1000, async () => {
       for (const id of [...abandoned]) {
@@ -301,7 +323,7 @@ export const register: Register = (on, options) => {
     return started
   })
 
-  on('tool.offer', ($, e, next) => (e.tool === TOOL ? { isOffered: false } : next(e)))
+  on('tool.offer', ($, e, next) => (e.tool === WAIT_TOOL ? { isOffered: false } : next(e)))
 
   on('command.run', { command: COMMAND }, async ($) => {
     if (request) return { text: 'An edit is already running.', isTextDisplayOnly: true }
@@ -325,18 +347,18 @@ export const register: Register = (on, options) => {
   })
 
   on('turn.step', async function* ($, e, next) {
+    const key = e.agentId ?? 'main'
     if (e.agentId === undefined) {
       await follow($, state)
       state.looked = state.session
     }
-    const edited = loops.get(e.agentId ?? 'main')
-    if (edited) await noteMissed($, e.agentId ?? 'main', edited).catch(() => undefined)
-    // Claude Code sends its lists again only with the second request after an edit; read here, before the step adds its own.
-    let relisted = 0
-    if (edited?.isRebasing) edited.beside = await measureBeside($, e.agentId)
-    else if (edited?.beside !== undefined) {
-      relisted = Math.max(0, (await measureBeside($, e.agentId)) - edited.beside)
-      edited.beside = undefined
+    const asked = loops.get(key)
+    if (asked?.isAsked) {
+      // The engine compacts before a request, so this one began without the edit.
+      asked.isAsked = false
+      await moveThreshold($, state)
+      const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
+      await record($, 'edit did not start', { loop: key, tokens: asked.tokens, engineThreshold: breakdown?.autoCompactThreshold, windowFrom: breakdown?.autocompactSource, isAutoCompactEnabled: breakdown?.isAutoCompactEnabled })
     }
     const result = yield* next(e)
     const u = result.usage
@@ -347,31 +369,18 @@ export const register: Register = (on, options) => {
       if (job) job.tokens ??= sent
       return result
     }
-    const key = e.agentId ?? 'main'
     const window = await windowOf($, e.agentId)
     const loop = loopOf(state, key, window)
     loop.window = window
-    const before = loop.tokens
     loop.tokens = sent + u.output_tokens
     loop.steps++
-    if (loop.isRebasing) {
-      const requests = loop.steps
-      loop.isRebasing = false
-      loop.steps = 0
-      loop.line = Math.min(loop.tokens + every, NATIVE_FROM * window)
-      state.saved[key] = { line: loop.line, isRebasing: false }
-      await saveCounters($, state.saved)
-      await record($, 'size after', { loop: key, tokens: loop.tokens, nextEditAt: loop.line, requestsSinceLastEdit: requests })
-    } else if (relisted) {
-      const lists = Math.min(Math.round(relisted / LIST_CHARS_PER_TOKEN), sent - before)
-      if (lists > 0) {
-        loop.line = Math.min(loop.line + lists, NATIVE_FROM * window)
-        state.saved[key] = { line: loop.line, isRebasing: false }
-        await saveCounters($, state.saved)
-        await record($, 'lists sent again', { loop: key, tokens: lists, nextEditAt: loop.line })
-      }
+    if (loop.settling && !--loop.settling) {
+      loop.base = loop.tokens
+      loop.isWarned = false
+      await save($, state, key, loop)
+      await record($, 'size after', { loop: key, tokens: loop.tokens })
     }
-    await moveThreshold($, loops)
+    await remind($, state, key, loop, every, e.agentId).catch(() => undefined)
     return result
   })
 
@@ -379,84 +388,72 @@ export const register: Register = (on, options) => {
     const job = jobOf(e.agentId)
     if (job && 'usage' in e) job.usage = e.usage
     if (job && !job.isCancelled && e.reason === 'refusal') job.failure = `Claude's safeguards stopped the fork${e.refusal.explanation ? `: ${e.refusal.explanation}` : ''}`
-    if (e.agentId !== undefined && !job && loops.delete(e.agentId)) await moveThreshold($, loops)
+    if (e.agentId !== undefined && !job && loops.delete(e.agentId)) await moveThreshold($, state)
     return next(e)
   })
 
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined && (await isOurFork($, e.agentId, jobs))) return { skip: 'the context editor is not compacted' }
-    if (e.trigger === 'precompute') return { skip: 'context-fork edits the context instead' }
-    // Read before `follow` moves it: this is the threshold that brought the engine here.
-    const fired = Number(await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')) || NATIVE_FROM * 100
-    // In a terminal a resumed conversation is not there yet at `session.start`, and this comes before the first `turn.step`.
     if (e.agentId === undefined) await follow($, state)
-    const loop = loopOf(state, e.agentId ?? 'main', await windowOf($, e.agentId))
-    if (e.agentId === undefined && !loop.tokens) loop.tokens = await estimate($)
-    const native = async (): Promise<Awaited<ReturnType<typeof next>>> => {
+    const key = e.agentId ?? 'main'
+    const loop = loopOf(state, key, await windowOf($, e.agentId))
+    const byPerson = e.trigger === 'manual' && e.agentId === undefined && e.instructions === MARK ? (request ?? { said: '' }) : undefined
+    if (!byPerson && e.instructions?.startsWith(MARK)) return { skip: `this was the leftover of /${COMMAND}; run that again, or /compact for a summary` }
+    const byClaude = e.trigger === 'auto' && loop.isAsked
+    if (!byPerson && !byClaude) {
+      // Another conversation waits for its edit, and the lowered threshold brought this one here too.
+      if (state.threshold && e.trigger !== 'manual' && loop.tokens < OWN_FROM * loop.window) return { skip: 'another context is being edited' }
       const done = await next(e)
-      if (done.messages) {
-        loop.isRebasing = true
-        state.saved[e.agentId ?? 'main'] = { line: loop.line, isRebasing: true }
-        await saveCounters($, state.saved)
-      }
+      if (done.messages) loop.settling = REQUESTS_TO_SETTLE
       return done
     }
-    const asked = e.trigger === 'manual' && e.agentId === undefined && e.instructions === MARK ? (request ?? { said: '' }) : undefined
-    if (!asked && e.instructions?.startsWith(MARK)) return { skip: `this was the leftover of /${COMMAND}; run that again, or /compact for a summary` }
-    if (e.trigger !== 'auto' && !asked) return native()
-    const isPlan = (await engineMode($)) === 'plan'
-    if (asked && isPlan) {
-      asked.said = 'Context unchanged: no edits in plan mode'
+    loop.isAsked = false
+    await moveThreshold($, state)
+    if ((await engineMode($)) === 'plan') {
+      if (byPerson) byPerson.said = 'Context unchanged: no edits in plan mode'
       return { skip: 'no context edits in plan mode' }
     }
-    const share = shareOf(loop, isPlan)
-    const isAtLimit = share >= NATIVE_FROM * 100 && fired >= NATIVE_FROM * 100
-    const isNearLimit = !asked && (isAtLimit || loop.tokens >= NATIVE_FROM * loop.window)
-    if (!asked) {
-      // The threshold stands at the lowest line of all conversations: below its own, this one goes by its last known size.
-      if (share > fired && loop.tokens < loop.line) return isNearLimit ? native() : { skip: 'not grown enough for an edit yet' }
-      if (loop.isRebasing || isPlan) return isNearLimit ? native() : { skip: 'context edits wait' }
-    }
 
-    const place = e.agentId ?? 'main'
-    await update($, progress, (p) => ({ attempts: { ...p.attempts, [place]: 1 }, of: attempts }))
+    await update($, progress, (p) => ({ attempts: { ...p.attempts, [key]: 1 }, of: attempts }))
     let outcome: Outcome
     try {
       outcome = await editContext($, e.messages, e.agentId, loop, jobs, abandoned, attempts, next.signal)
     } catch (error) {
       outcome = { why: error instanceof Error ? error.message : String(error), isError: true }
     } finally {
-      await update($, progress, (p) => ({ ...p, attempts: Object.fromEntries(Object.entries(p.attempts).filter(([key]) => key !== place)) }))
+      await update($, progress, (p) => ({ ...p, attempts: Object.fromEntries(Object.entries(p.attempts).filter(([k]) => k !== key)) }))
     }
     if (next.signal.aborted) outcome = { why: CANCELLED, isError: false }
-    loop.edits++
     if (outcome.rows) {
-      loop.isRebasing = true
-      state.saved[e.agentId ?? 'main'] = { line: loop.line, isRebasing: true }
-      await saveCounters($, state.saved)
-      if (asked) asked.said = 'Context edited'
+      loop.settling = REQUESTS_TO_SETTLE
+      if (byPerson) byPerson.said = 'Context edited'
       // Once the edited rows stand, so that the line comes after them.
       $.session.waitUntil(new Promise<void>((resolve) => void $.clock.after(300, () => void tell($, outcome.why, e.agentId).then(resolve, () => resolve()))), { label: 'context edit notice' })
       return { messages: outcome.rows, ...(loop.tokens ? { tokensBefore: loop.tokens } : {}) }
     }
-    if (asked) {
-      asked.said = outcome.isError ? `Context edit failed, context unchanged: ${outcome.why}` : `Context unchanged: ${outcome.why}`
-      return { skip: outcome.why }
-    }
-    loop.line = Math.min(loop.tokens + every, NATIVE_FROM * loop.window)
-    state.saved[e.agentId ?? 'main'] = { line: loop.line, isRebasing: false }
-    await saveCounters($, state.saved)
-    await moveThreshold($, loops)
-    $.ui.toast(outcome.isError ? `Context edit failed, context unchanged: ${outcome.why}` : `Context unchanged: ${outcome.why}`)
-    return isNearLimit ? native() : { skip: outcome.why }
+    const said = outcome.isError ? `Context edit failed, context unchanged: ${outcome.why}` : `Context unchanged: ${outcome.why}`
+    if (byPerson) byPerson.said = said
+    else $.ui.toast(said)
+    // Claude Code's own compaction must still happen where it was due anyway.
+    return byClaude && loop.tokens >= OWN_FROM * loop.window ? next(e) : { skip: outcome.why }
   }).catch(($, e, next) => {
     const loop = loops.get(e.agentId ?? 'main')
+    if (loop) loop.isAsked = false
     if (e.instructions?.startsWith(MARK)) return { skip: 'the context-fork plugin failed; context unchanged' }
-    // Near the limit a compaction must happen, whatever went wrong here.
-    return next.called || !loop || loop.tokens >= NATIVE_FROM * loop.window ? next(e) : { skip: 'the context-fork plugin failed; context unchanged' }
+    return next.called || !state.threshold || !loop || loop.tokens >= OWN_FROM * loop.window ? next(e) : { skip: 'the context-fork plugin failed; context unchanged' }
   })
 
   on('tool.call', { tool: TOOL }, async ($, e, next) => {
+    if (e.agentId !== undefined && (await isOurFork($, e.agentId, jobs))) return { deny: 'You are the context editor. Edit the transcript file, then stop.' }
+    const loop = loops.get(e.agentId ?? 'main')
+    if (!loop) return { deny: 'The size of this conversation is not known yet.' }
+    if ((await engineMode($)) === 'plan') return { deny: 'No context edits in plan mode.' }
+    loop.isAsked = true
+    await moveThreshold($, state)
+    return { result: 'The context is edited before your next step.' }
+  })
+
+  on('tool.call', { tool: WAIT_TOOL }, async ($, e, next) => {
     // Only this mod's own call has a job waiting.
     const job = [...jobs].find((j) => j.path.includes(`/${String((e as { job?: unknown }).job)}/`))
     if (!job) return next(e)
@@ -466,7 +463,7 @@ export const register: Register = (on, options) => {
   })
 
   on('tool.call', async ($, e, next) => {
-    if (e.agentId === undefined || e.tool === TOOL || !(jobs.size || abandoned.size) || !(await isOurFork($, e.agentId, jobs))) return next(e)
+    if (e.agentId === undefined || e.tool === TOOL || e.tool === WAIT_TOOL || !(jobs.size || abandoned.size) || !(await isOurFork($, e.agentId, jobs))) return next(e)
     const job = jobOf(e.agentId)
     if (!job || job.isCancelled) return { deny: 'The context edit was cancelled. Stop now.' }
     if (!FILE_TOOLS.has(e.tool)) return { deny: 'The context editor may only use file tools and the shell. Edit the transcript file, then stop.' }

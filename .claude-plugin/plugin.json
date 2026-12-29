@@ -1,11 +1,11 @@
 {
   "name": "context-fork",
-  "version": "0.1.0",
-  "description": "Each time the context grows by 100k tokens, a fork of the session edits the transcript as a file, and the checked file becomes the conversation",
+  "version": "0.2.0",
+  "description": "Claude can clear its own context: a fork of the session edits the transcript as a file, and the checked file becomes the conversation",
   "author": { "name": "Alexander Penkin" },
   "types": "./types/index.d.ts",
   "userConfig": {
-    "every": { "type": "number", "title": "Edit every N tokens", "description": "Context growth between two edits.", "default": 100000 },
+    "every": { "type": "number", "title": "Remind every N tokens", "description": "Context growth after which Claude is reminded that it can clear its context.", "default": 100000 },
     "attempts": { "type": "number", "title": "Attempts", "description": "How many times the fork may hand in the file before the edit is reported as failed.", "default": 10 }
   }
 }

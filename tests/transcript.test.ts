@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { attachments, besideRows, build, check, pictures, render, serialize, type ApiMessage, type Entry } from '../src/transcript'
+import { attachments, build, check, pictures, render, serialize, type ApiMessage, type Entry } from '../src/transcript'
 
 const row = (role: 'user' | 'assistant', text: string, more: object = {}) => ({ role, text, toolUses: [], handle: `h-${role}-${text}-${JSON.stringify(more).length}`, ...more }) as any
 const call = (id: string, input: object = { path: id }) => row('assistant', '', { toolUses: [{ tool_use_id: id, tool: 'Read', input }], handle: `call-${id}` })
@@ -124,5 +124,4 @@ test('pasted pictures are found and keep their path', async () => {
   const out = build(r.entries, d, '/o')
   expect(out.some((m) => m.text.startsWith('l\n\n[An image was here') && m.text.includes('/1.png'))).toBe(true)
   expect(out.flatMap((m) => m.toolResults ?? [])[0]!.text.includes('/2.png')).toBe(true)
-  expect(besideRows(api, rows)).toBe('<system-reminder>\nlists\n</system-reminder>'.length + api[2]!.content[1]!.text!.toString().length)
 })
