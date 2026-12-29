@@ -362,7 +362,7 @@ Format:
 Work with a short script (node or python) that loads the JSON, changes messages by id and writes it back; use Edit for small changes. Keep scripts and their output in the transcript file's own folder. Read and write UTF-8, and run python with -X utf8: the console cannot print every character. Only file tools and the shell are available to you here. ${doc.entries.length} messages, ${size(doc.entries)} characters. The largest:
 ${largest(doc)}
 
-Reply with one line when the file is ready.`
+When the file is ready, reply with one or two plain sentences for the user: what you cut or shortened, and what you kept of it. They are shown at this point of the conversation.`
 }
 
 export const fixPrompt = (path: string, problems: readonly string[], attempt: number, of: number): string =>

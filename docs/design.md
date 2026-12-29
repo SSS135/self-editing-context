@@ -2,7 +2,7 @@
 
 ## Flow
 
-1. `turn.step` reads the size of each conversation from the request's usage. `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is one value for the whole process, so it is put at the lowest line any conversation waits for; the others answer `{ skip }`.
+1. `turn.step` reads the size of each conversation from the request's usage. `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` is one value for the whole process, so it is put at the lowest line any conversation waits for; a conversation below its own line answers `{ skip }`. While another one holds the threshold down, a conversation goes by its last known size, so its edit can come one tool result late.
 2. `session.compact` (`auto`) writes the transcript without system prompt, tools and skills, then spawns a `fork` agent. The fork has the same model, context and tool list, so its first request reads the parent's context from cache.
 3. The fork edits the file with file tools and the shell. `classic.SubagentStop` checks it and sends problems back to the same fork.
 4. The hook returns the rows. Untouched rows go back with their `handle`, changed rows are rebuilt.
@@ -26,7 +26,7 @@
 
 - **Thinking after the first changed message.** It is bound to the exact text before it, and the API drops it without an error. The fork writes notes with decisions and results that were never said in a visible message, not its reasoning.
 - **Pictures in a changed message**, from a tool or pasted. They are saved as files and the path is left in the text. Untouched rows keep their pictures.
-- **Text Claude Code attached to a changed row** (notices, skill bodies). The file shows it as `attached`, so the fork can keep what matters.
+- **Text Claude Code attached to a changed row** (typed messages, task reports, skill bodies). The file shows it as `attached`, so the fork can keep what matters.
 - **Tools loaded through ToolSearch** have to be searched again.
 - **The prompt cache after the first change** is written again.
 
@@ -52,3 +52,9 @@ Lost thinking: four register puzzles, first half solved step by step, then the l
 ## Open: an edit that did not start
 
 2026-12-29, one session (Opus 5.6, 400k window): due at 217k, edited only at 367k, which is Claude Code's threshold without `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, although the variable held the right value (58). Not reproduced with: the mod loaded after the start, a native `/compact` before that, `/edit-context` before the growth, a fixed 400k window. The log line `edit did not start` is there to catch the next case.
+
+## Real edits so far
+
+2026-12-29, 18 edits in three sessions (9 main, 9 subagents), all valid on the first attempt: 116k to 371k tokens before; pause 42 to 148 s, median 64; freed 21 to 77%, median 51 (17 measured), 4 below 36%, 1 below 22%. Three forks wrote most of the context to the cache again instead of reading it.
+
+Comparison with other projects: `docs/research/`.

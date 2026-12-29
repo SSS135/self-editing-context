@@ -161,6 +161,13 @@ async function follow($: Dollar, state: State): Promise<void> {
   await moveThreshold($, state.loops)
 }
 
+/** Tells the person what was cut: a line that stays at this point of the conversation (the model never reads it); for a subagent, whose screen has no such line, a toast. */
+async function tell($: Dollar, text: string, agentId: string | undefined): Promise<void> {
+  if (agentId === undefined) return $.ui.log(`Context edited: ${text}`)
+  const agent = (await $.agent.list()).find((a) => a.id === agentId)
+  $.ui.toast(`Context of ${agent?.name ?? agent?.description ?? 'a subagent'} edited: ${text}`)
+}
+
 async function measureBeside($: Dollar, agentId: string | undefined): Promise<number> {
   const api = await $.session.messages(agentId ? { as: 'api', agentId } : { as: 'api' })
   const rows = await $.session.messages(agentId ? { agentId } : {})
@@ -258,8 +265,10 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
     return { why: `the fork left it as it was: ${job.said ?? ''}`, isError: false }
   }
   await $.fs.write(`${archive}/edited.json`, serialize(checked.entries))
-  await record($, 'edited', facts)
-  return { rows: build(checked.entries, doc, job.original), why: `${thousands(facts.charactersBefore)} to ${thousands(facts.charactersAfter!)} characters, ${job.attempt === 1 ? '1 attempt' : `${job.attempt} attempts`}, ${facts.seconds} s`, isError: false }
+  await record($, 'edited', { ...facts, said: job.said })
+  const share = Math.round(100 * (1 - facts.charactersAfter! / facts.charactersBefore))
+  const line = `it had ${thousands(facts.tokensBefore)} tokens, ${share}% of the conversation text was cut in ${facts.seconds} s${job.attempt === 1 ? '' : ` and ${job.attempt} attempts`}. ${job.said?.replace(/\s+/g, ' ') ?? ''}`.trim()
+  return { rows: build(checked.entries, doc, job.original), why: line, isError: false }
 }
 
 export const register: Register = (on, options) => {
@@ -401,8 +410,8 @@ export const register: Register = (on, options) => {
     const isAtLimit = share >= NATIVE_FROM * 100 && fired >= NATIVE_FROM * 100
     const isNearLimit = !asked && (isAtLimit || loop.tokens >= NATIVE_FROM * loop.window)
     if (!asked) {
-      // The threshold fired for another conversation, or this one is not to be edited now.
-      if (share > fired) return isNearLimit ? native() : { skip: 'not grown enough for an edit yet' }
+      // The threshold stands at the lowest line of all conversations: below its own, this one goes by its last known size.
+      if (share > fired && loop.tokens < loop.line) return isNearLimit ? native() : { skip: 'not grown enough for an edit yet' }
       if (loop.isRebasing || isPlan) return isNearLimit ? native() : { skip: 'context edits wait' }
     }
 
@@ -422,8 +431,9 @@ export const register: Register = (on, options) => {
       loop.isRebasing = true
       state.saved[e.agentId ?? 'main'] = { line: loop.line, isRebasing: true }
       await saveCounters($, state.saved)
-      if (asked) asked.said = `Context edited: ${outcome.why}`
-      else $.ui.toast(`Context edited: ${outcome.why}`)
+      if (asked) asked.said = 'Context edited'
+      // Once the edited rows stand, so that the line comes after them.
+      $.session.waitUntil(new Promise<void>((resolve) => void $.clock.after(300, () => void tell($, outcome.why, e.agentId).then(resolve, () => resolve()))), { label: 'context edit notice' })
       return { messages: outcome.rows, ...(loop.tokens ? { tokensBefore: loop.tokens } : {}) }
     }
     if (asked) {
@@ -478,7 +488,7 @@ export const register: Register = (on, options) => {
     // Asked once more before "nothing to remove" is believed.
     if (checked.ok && checked.isUnchanged && job.attempt === 1) checked = { ok: false, problems: ['the file is unchanged; shorten it, or stop again without changes if nothing can go'] }
     job.checked = checked
-    job.said = e.last_assistant_message?.slice(0, 400)
+    job.said = e.last_assistant_message?.trim().slice(0, 600)
     if (checked.ok || job.attempt >= attempts) return next(e)
     const text2 = fixPrompt(job.path, checked.problems, job.attempt, attempts)
     job.attempt++
