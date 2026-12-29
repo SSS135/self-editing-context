@@ -1,6 +1,6 @@
 # context-fork
 
-Claude Code mod. Claude can clear its own context: when it calls the tool `edit_context`, a fork of the session edits the transcript as a file, and the checked file becomes the conversation. Works in the middle of a turn, for the main conversation and for Claude subagents. Nothing is edited automatically; Claude is only reminded.
+Claude Code mod. Claude can clear its own context: when it calls the tool `trim_context`, a fork of the session edits the transcript as a file, and the checked file becomes the conversation. Works in the middle of a turn, for the main conversation and for Claude subagents. Nothing is edited automatically; Claude is only reminded.
 
 ```
 claude plugin marketplace add X:\src\plugins\context-fork
@@ -13,7 +13,7 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 
 ## In a session
 
-- Claude calls `edit_context` when a piece of work is finished and the next one does not need its details. The edit runs before its next step.
+- Claude calls `trim_context` when a piece of work is finished and the next one does not need its details. The edit runs before its next step.
 - Claude is reminded at each 100k tokens of growth since the last edit or reminder, and once at 85% of the size where Claude Code compacts by itself. Subagents too. It may ignore a reminder. Reminders are not shown, only logged.
 - `/edit-context` (terminal only) starts an edit by hand. The transcript shows it as `/compact by editing (context-fork)`.
 - `/compact` and the automatic compaction of a full context are Claude Code's own.
@@ -29,7 +29,7 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 
 `every` (100000): growth in tokens between reminders. `attempts` (10): how often the fork may hand in the file before the edit is reported as failed.
 
-`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` counts only from `env` in the settings: the mod resets the process's own value when it loads.
+`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` count only from `env` in the settings: the mod resets the process's own values when it loads.
 
 ## Files
 

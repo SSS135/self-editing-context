@@ -3,7 +3,7 @@
 ## Flow
 
 1. `turn.step` reads the size of each conversation from the request's usage and appends a reminder that only the model reads.
-2. `edit_context` (or `/edit-context`) asks for an edit. A mod can only replace the conversation in a compaction, so `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` goes to 1 until Claude Code has come, then back. The value is one for the whole process: another conversation that comes meanwhile answers `{ skip }`, unless it is nearly full. `session.compact` writes the transcript without system prompt, tools and skills, then spawns a `fork` agent. The fork has the same model, context and tool list, so its first request reads the parent's context from cache.
+2. `trim_context` (or `/edit-context`) asks for an edit. A mod can only replace the conversation in a compaction, so `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` goes to 1 and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` to 100000 until Claude Code has come, then both go back. They are one for the whole process: another conversation that comes meanwhile answers `{ skip }`, unless it is nearly full. `session.compact` writes the transcript without system prompt, tools and skills, then spawns a `fork` agent. The fork has the same model, context and tool list, so its first request reads the parent's context from cache.
 3. The fork edits the file with file tools and the shell. `classic.SubagentStop` checks it and sends problems back to the same fork.
 4. The hook returns the rows. Untouched rows go back with their `handle`, changed rows are rebuilt.
 
@@ -22,6 +22,8 @@
 | Reminders like Freehand's: every 100k of growth, once at 85%, mildly worded | Owner decision. Claude does not see its context size |
 | A full context gets Claude Code's own summary | Owner decision |
 | Growth counts from the second request after an edit | Claude Code sends its tool, agent and skill lists again with that one (17k to 27k tokens) |
+| Two variables lower the threshold | Seen 2026-12-29 in a session whose window came from a Claude Code experiment (`autocompactSource: experiment`): the percent was ignored, 30 set against a threshold of 367k. The window variable alone starts an edit in a normal session; in such an experiment it is untested |
+| The tool is called `trim_context`, not `edit_context` | Version 0.1 hid a helper under that name. Claude Code keeps a withheld name for the session, also after an edit or a restart, so the tool never reached sessions that had run 0.1 |
 | At load the threshold is reset to what the settings' `env` holds | The process's value outlives a reload in the middle of an edit, and version 0.1 left its own behind: after an upgrade by `/reload-plugins` Claude Code then summarized at 6% (twice in 3 reads; none with the reset) |
 | A cancelled fork is stopped from a timer | A hook the user interrupted can make no more calls |
 

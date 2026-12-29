@@ -3,7 +3,7 @@
 //
 // How it hangs together (docs/design.md has the reasons):
 //   turn.step            reads each conversation's size and reminds Claude of it
-//   tool.call edit_context  Claude asks: the auto-compact threshold goes down until the engine has come
+//   tool.call trim_context  Claude asks: the auto-compact threshold goes down until the engine has come
 //   session.compact      the engine's compaction arrives here and is answered with the edited rows
 //   tool.call wait_for_edit  a hidden tool of this mod: one slice of waiting for the fork
 //   classic.SubagentStop checks the file and sends problems back to the same fork
@@ -14,7 +14,7 @@ import type { Progress } from '../types'
 import { NOTE_PREFIX, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
 const PLUGIN = 'context-fork'
-const TOOL = 'mcp__context-fork__edit_context'
+const TOOL = 'mcp__context-fork__trim_context'
 const WAIT_TOOL = 'mcp__context-fork__wait_for_edit'
 /** A reminder also comes at this share of the size at which Claude Code compacts by itself, and again only after it was below the second. */
 const NEARLY_FULL = 0.85
@@ -28,8 +28,8 @@ const MARK = 'by editing (context-fork)'
 const RESERVED = 20_000
 /** From this share of the window on, Claude Code's own compaction runs even while another conversation's edit has lowered the threshold. */
 const OWN_FROM = 0.95
-/** The threshold in percent while an edit is wanted. */
-const LOWERED = '1'
+/** What brings the engine to compact at once. Where one of its experiments sets the window it ignores the percent, so the window goes down too. */
+const LOWERED = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000' }
 const MAX_WAIT_MS = 20 * 60_000
 const POLL_MS = 250
 const CANCELLED = 'cancelled'
@@ -61,9 +61,10 @@ type State = {
   session: string
   /** The session whose first step was seen. */
   looked: string
-  /** The threshold as the user has it, while an edit has lowered it. */
-  threshold?: { was: string | undefined }
+  /** The user's own threshold, while an edit has lowered it. */
+  threshold?: Threshold
 }
+type Threshold = Record<keyof typeof LOWERED, string | undefined>
 type Outcome = { rows?: SessionMessage[]; why: string; isError: boolean }
 type Dollar = EngineInterface
 
@@ -127,24 +128,33 @@ async function windowOf($: Dollar, agentId: string | undefined): Promise<number>
   return Math.min(agent?.contextWindowSize ?? 200_000, typeof set === 'number' ? set : Infinity) - RESERVED
 }
 
-/** The engine compacts before a request once the context is past its threshold: 1 percent while someone waits for an edit, else the user's own. */
+/** `$.env.set` takes literal names only. */
+async function setThreshold($: Dollar, to: Threshold): Promise<void> {
+  await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', to.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE)
+  await $.env.set('CLAUDE_CODE_AUTO_COMPACT_WINDOW', to.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
+}
+
+/** The engine compacts before a request once the context is past its threshold: lowered while someone waits for an edit, else the user's own. */
 async function moveThreshold($: Dollar, state: State): Promise<void> {
   const isWanted = [...state.loops.values()].some((l) => l.isAsked)
   if (isWanted && !state.threshold) {
-    state.threshold = { was: await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE') }
-    await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', LOWERED)
+    state.threshold = {
+      CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'),
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: await $.env.get('CLAUDE_CODE_AUTO_COMPACT_WINDOW'),
+    }
+    await setThreshold($, LOWERED)
   } else if (!isWanted && state.threshold) {
-    const { was } = state.threshold
+    const was = state.threshold
     state.threshold = undefined
-    await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', was)
+    await setThreshold($, was)
   }
 }
 
 /** A lowered threshold outlives a reload in the middle of an edit, and version 0.1 left its own behind. The process does not say who set it, so only the settings count. */
 async function clearLeftover($: Dollar): Promise<void> {
   const env = (await $.settings.read({ key: 'env' }).catch(() => undefined)) as Record<string, unknown> | undefined
-  const set = env?.CLAUDE_AUTOCOMPACT_PCT_OVERRIDE
-  await $.env.set('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE', set === undefined ? undefined : String(set))
+  const own = (name: keyof Threshold): string | undefined => (env?.[name] === undefined ? undefined : String(env[name]))
+  await setThreshold($, { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: own('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'), CLAUDE_CODE_AUTO_COMPACT_WINDOW: own('CLAUDE_CODE_AUTO_COMPACT_WINDOW') })
 }
 
 function loopOf(state: State, key: string, window: number): Loop {
@@ -306,7 +316,7 @@ export const register: Register = (on, options) => {
     const started = await next(e)
     await $.tool.register({ name: 'wait_for_edit', description: 'Internal to the context-fork plugin.', isDeferred: true })
     await $.tool.register({
-      name: 'edit_context',
+      name: 'trim_context',
       description: 'Clears your own context: a fork of this conversation removes or shortens what is useless by now (old command output, file reads, finished work) and keeps requirements, findings, decisions and open work. It runs before your next step; then you go on with the smaller context. Call it when a piece of work is finished and the next one does not need its details, not in the middle of one. Each edit costs about as much as 40 further steps save, so not after every small task. State results you still need in a message first: earlier thinking is lost.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       isDeferred: false,
@@ -369,7 +379,8 @@ export const register: Register = (on, options) => {
       if (job) job.tokens ??= sent
       return result
     }
-    const window = await windowOf($, e.agentId)
+    // While the threshold is lowered the engine reports the lowered window.
+    const window = (state.threshold && loops.get(key)?.window) || (await windowOf($, e.agentId))
     const loop = loopOf(state, key, window)
     loop.window = window
     loop.tokens = sent + u.output_tokens
