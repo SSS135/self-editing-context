@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { attachments, build, check, pictures, render, serialize, type ApiMessage, type Entry } from '../src/transcript'
+import { attachments, besideRows, build, check, pictures, render, serialize, type ApiMessage, type Entry } from '../src/transcript'
 
 const row = (role: 'user' | 'assistant', text: string, more: object = {}) => ({ role, text, toolUses: [], handle: `h-${role}-${text}-${JSON.stringify(more).length}`, ...more }) as any
 const call = (id: string, input: object = { path: id }) => row('assistant', '', { toolUses: [{ tool_use_id: id, tool: 'Read', input }], handle: `call-${id}` })
@@ -26,7 +26,7 @@ test('the file shows attached text and image paths, and hides thinking', async (
   expect(d.entries[2]!.tool_results![0]!.attached!.includes('tokens left')).toBe(false)
   expect(d.entries[7]!.tool_results![0]!.images).toEqual(['/tmp/c.png'])
   expect(attachments(API, ROWS).get('c')!.includes('rule')).toBe(true)
-  expect(pictures(API)).toEqual([{ id: 'c', base64: 'QUJD', extension: 'png' }])
+  expect(pictures(API, ROWS)).toEqual([{ of: 'c', base64: 'QUJD', extension: 'png' }])
 })
 
 test('an untouched file is valid and hands every row back', async () => {
@@ -90,4 +90,39 @@ test('each structural fault is named', async () => {
   expect(problems((x) => { x[0]!.text = LONG; return x }).join()).toMatch(/not smaller/)
   expect(problems((x) => { x[1]!.tool_calls![0]!.tool = 'Bash'; return x }).join()).toMatch(/was not in this message/)
   expect(problems(() => [{ id: 'n', role: 'note', text: 'all gone' }]).join()).toMatch(/no message/)
+})
+
+test('a changed call takes the other calls of its response along', async () => {
+  const { d, text } = edit((x) => { x[4]!.tool_calls![0]!.input = { path: 'short' }; x[5]!.tool_results![0]!.text = 'stub'; return x })
+  const r = check(text, d)
+  if (!r.ok) throw new Error(r.problems.join())
+  const rows = build(r.entries, d, '/o')
+  const calls = rows.filter((m) => m.toolUses.length)
+  expect(calls.map((m) => m.toolUses.map((t) => t.tool_use_id).join())).toEqual(['a', 'b,c'])
+  expect(calls[1]!.text).toBe('both now')
+  expect(calls[1]!.toolUses[0]!.text).toBe('stub')
+  const at = rows.indexOf(calls[1]!)
+  expect(rows.slice(at + 1).flatMap((m) => m.toolResults ?? []).map((t) => t.tool_use_id)).toEqual(['b', 'c'])
+})
+
+test('pasted pictures are found and keep their path', async () => {
+  const image = { type: 'image', source: { data: 'QUJD', media_type: 'image/png' } }
+  const rows = [row('user', 'look'), call('a'), result('a', LONG), row('assistant', 'ok')]
+  const api: ApiMessage[] = [
+    { role: 'user', content: [{ type: 'text', text: '<system-reminder>\nlists\n</system-reminder>' }, { type: 'text', text: 'look' }, image] },
+    { role: 'assistant', content: [{ type: 'tool_use', id: 'a' }] },
+    { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: LONG }, { type: 'text', text: 'The user sent a new message while you were working:\nand this' }, image] },
+  ]
+  expect(pictures(api, rows).map((p) => p.of)).toEqual(['text:look', 'a'])
+  const d = render(rows, api, new Map([['text:look', ['/1.png']], ['a', ['/2.png']]]))
+  const x: Entry[] = JSON.parse(d.text)
+  expect(x[0]!.images).toEqual(['/1.png'])
+  x[0]!.text = 'l'
+  x[2]!.tool_results![0]!.text = 's'
+  const r = check(serialize(x), d)
+  if (!r.ok) throw new Error(r.problems.join())
+  const out = build(r.entries, d, '/o')
+  expect(out.some((m) => m.text.startsWith('l\n\n[An image was here') && m.text.includes('/1.png'))).toBe(true)
+  expect(out.flatMap((m) => m.toolResults ?? [])[0]!.text.includes('/2.png')).toBe(true)
+  expect(besideRows(api, rows)).toBe('<system-reminder>\nlists\n</system-reminder>'.length + api[2]!.content[1]!.text!.toString().length)
 })

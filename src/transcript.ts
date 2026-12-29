@@ -12,6 +12,7 @@ export type Entry = {
   id: string
   role: 'user' | 'assistant' | 'note'
   text?: string
+  images?: string[]
   tool_calls?: { id: string; tool: string; input: Record<string, unknown> }[]
   tool_results?: Result[]
 }
@@ -48,13 +49,36 @@ export function attachments(api: readonly ApiMessage[], rows: readonly Row[]): M
   return out
 }
 
-export type Picture = { id: string; base64: string; extension: string }
-/** Images inside tool results, by the call that returned them. */
-export function pictures(api: readonly ApiMessage[]): Picture[] {
-  return api.flatMap((m) => m.content.flatMap((b) => {
-    if (b.type !== 'tool_result' || !Array.isArray(b.content)) return []
-    return b.content.flatMap((x) => (x?.type === 'image' && typeof x.source?.data === 'string' ? [{ id: String(b.tool_use_id), base64: x.source.data, extension: String(x.source.media_type ?? 'image/png').split('/')[1]! }] : []))
-  }))
+/** `of`: the id of the call that returned it, or `text:` and the user's message it was pasted into. */
+export type Picture = { of: string; base64: string; extension: string }
+/** Images in tool results, in the user's messages, and in messages typed while a tool ran. */
+export function pictures(api: readonly ApiMessage[], rows: readonly Row[]): Picture[] {
+  const typed = new Set(rows.flatMap((m) => (m.role === 'user' && m.text && !m.toolResults?.length ? [m.text] : [])))
+  const out: Picture[] = []
+  const add = (of: string | undefined, block: unknown): void => {
+    const x = block as { type?: string; source?: { data?: unknown; media_type?: unknown } } | undefined
+    if (of !== undefined && x?.type === 'image' && typeof x.source?.data === 'string') out.push({ of, base64: x.source.data, extension: String(x.source.media_type ?? 'image/png').split('/')[1]! })
+  }
+  for (const m of api) {
+    if (m.role !== 'user') continue
+    let of: string | undefined
+    for (const b of m.content) {
+      if (b.type === 'tool_result') {
+        of = String(b.tool_use_id)
+        if (Array.isArray(b.content)) for (const x of b.content) add(of, x)
+      } else if (b.type === 'text' && typed.has(String(b.text))) of = `text:${String(b.text)}`
+      else add(of, b)
+    }
+  }
+  return out
+}
+
+/** Characters the engine sends beside the rows' own text: tool, agent and skill lists, reminders. */
+export function besideRows(api: readonly ApiMessage[], rows: readonly Row[]): number {
+  const sent = api.flatMap((m) => (m.role === 'assistant' ? [] : m.content.map((b) => (b.type === 'tool_result' ? textOf(b.content) : b.type === 'text' ? String(b.text ?? '') : '').length)))
+  const own = rows.flatMap((m) => (m.role === 'assistant' ? [] : [m.text.length, ...(m.toolResults ?? []).map((r) => r.text.length)]))
+  const sum = (list: number[]): number => list.reduce((a, b) => a + b, 0)
+  return Math.max(0, sum(sent) - sum(own))
 }
 
 const isEmpty = (m: Row): boolean => !m.text.trim() && !m.toolUses.length && !m.toolResults?.length
@@ -77,6 +101,7 @@ export function render(all: readonly Row[], api: readonly ApiMessage[], images: 
     id: `m${i + 1}`,
     role: m.role,
     ...(m.text ? { text: m.text } : {}),
+    ...(m.role === 'user' && !m.toolResults?.length && images.has(`text:${m.text}`) ? { images: images.get(`text:${m.text}`)! } : {}),
     ...(m.toolUses.length ? { tool_calls: m.toolUses.map((t) => ({ id: t.tool_use_id, tool: t.tool, input: t.input })) } : {}),
     ...(m.toolResults?.length
       ? { tool_results: m.toolResults.map((r) => ({
@@ -120,6 +145,7 @@ function canonical(x: unknown): string {
 
 const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
 const isOptional = (x: unknown, type: 'string' | 'boolean'): boolean => x === undefined || typeof x === type
+const isPaths = (x: unknown): boolean => x === undefined || (Array.isArray(x) && x.every((p) => typeof p === 'string'))
 const MAX_PROBLEMS = 12
 
 export type Checked = { ok: true; entries: Entry[]; isUnchanged: boolean } | { ok: false; problems: string[] }
@@ -128,10 +154,11 @@ const unknownKeys = (x: Record<string, unknown>, known: readonly string[], at: s
 
 function shapeProblems(x: unknown, at: string): string[] {
   if (!isRecord(x)) return [`${at}: not an object`]
-  const out = unknownKeys(x, ['id', 'role', 'text', 'tool_calls', 'tool_results'], at)
+  const out = unknownKeys(x, ['id', 'role', 'text', 'images', 'tool_calls', 'tool_results'], at)
   if (typeof x.id !== 'string' || !x.id) out.push(`${at}: "id" must be a string`)
   if (x.role !== 'user' && x.role !== 'assistant' && x.role !== 'note') out.push(`${at}: "role" must be user, assistant or note`)
   if (!isOptional(x.text, 'string')) out.push(`${at}: "text" must be a string`)
+  if (!isPaths(x.images)) out.push(`${at}: "images" must be a list of paths`)
   if (x.tool_calls !== undefined) {
     if (!Array.isArray(x.tool_calls)) out.push(`${at}: "tool_calls" must be a list`)
     else for (const c of x.tool_calls) {
@@ -142,7 +169,7 @@ function shapeProblems(x: unknown, at: string): string[] {
   if (x.tool_results !== undefined) {
     if (!Array.isArray(x.tool_results)) out.push(`${at}: "tool_results" must be a list`)
     else for (const r of x.tool_results) {
-      if (!isRecord(r) || typeof r.id !== 'string' || typeof r.text !== 'string' || !isOptional(r.error, 'boolean') || !isOptional(r.attached, 'string') || !(r.images === undefined || (Array.isArray(r.images) && r.images.every((p) => typeof p === 'string')))) out.push(`${at}: a tool result must be { id, text } with optional "error", "attached" and "images"`)
+      if (!isRecord(r) || typeof r.id !== 'string' || typeof r.text !== 'string' || !isOptional(r.error, 'boolean') || !isOptional(r.attached, 'string') || !isPaths(r.images)) out.push(`${at}: a tool result must be { id, text } with optional "error", "attached" and "images"`)
       else out.push(...unknownKeys(r, ['id', 'error', 'text', 'attached', 'images'], at))
     }
   }
@@ -172,7 +199,7 @@ export function check(text: string, doc: Doc): Checked {
     const at = position.get(x.id)
     if (x.role === 'note') {
       if (at !== undefined) problems.push(`${x.id}: a note needs an id of its own, such as "note1"`)
-      if (!x.text?.trim() || x.tool_calls || x.tool_results) problems.push(`${x.id}: a note holds non-empty "text" and nothing else`)
+      if (!x.text?.trim() || x.images || x.tool_calls || x.tool_results) problems.push(`${x.id}: a note holds non-empty "text" and nothing else`)
       continue
     }
     if (at === undefined) {
@@ -219,6 +246,7 @@ function pairProblems(entries: readonly Entry[], doc: Doc): string[] {
 export function build(entries: readonly Entry[], doc: Doc, archive: string): Row[] {
   const position = new Map(doc.entries.map((x, i) => [x.id, i]))
   const note = (text: string): Row => ({ role: 'user', text: `${NOTE_PREFIX}\n${text}`, toolUses: [] })
+  const merged = splitResponses(entries, doc, position)
   const out: Row[] = []
   let group: string | undefined
   let groupStart = 0
@@ -251,7 +279,10 @@ export function build(entries: readonly Entry[], doc: Doc, archive: string): Row
       groupStart += notes.length
       notes = []
     }
-    if (isSame) out.push(...doc.hidden[at]!, row)
+    const response = x.role === 'assistant' ? merged.get(doc.groups[at]!) : undefined
+    if (response) {
+      if (response[0] === x) out.push(joined(response))
+    } else if (isSame) out.push(...doc.hidden[at]!, row)
     else out.push(rebuilt(x, row))
   }
   if (expected !== doc.entries.length) mark()
@@ -262,16 +293,33 @@ export function build(entries: readonly Entry[], doc: Doc, archive: string): Row
   return out.map((m) => (!m.handle && m.toolUses.length ? { ...m, toolUses: m.toolUses.map((t) => (final.has(t.tool_use_id) ? { ...t, text: final.get(t.tool_use_id)! } : t)) } : m))
 }
 
+/**
+ * Responses with several calls of which a row was changed. A changed row no longer belongs to the response it came
+ * from, and the engine drops the results of calls so torn apart: these go back as one row.
+ */
+function splitResponses(entries: readonly Entry[], doc: Doc, position: ReadonlyMap<string, number>): Map<string, Entry[]> {
+  const responses = new Map<string, Entry[]>()
+  for (const x of entries) {
+    const at = position.get(x.id)
+    if (at !== undefined && x.role === 'assistant') responses.set(doc.groups[at]!, [...(responses.get(doc.groups[at]!) ?? []), x])
+  }
+  return new Map([...responses].filter(([, list]) => list.filter((x) => x.tool_calls?.length).length > 1 && list.some((x) => canonical(x) !== canonical(doc.entries[position.get(x.id)!]))))
+}
+
+const callsOf = (x: Entry): Row['toolUses'] => (x.tool_calls ?? []).map((c) => ({ tool_use_id: c.id, tool: c.tool, input: c.input }))
+const joined = (response: readonly Entry[]): Row => ({ role: 'assistant', text: response.flatMap((x) => (x.text ? [x.text] : [])).join('\n\n'), toolUses: response.flatMap(callsOf) })
+const imageLines = (paths: readonly string[] | undefined): string[] => (paths ?? []).map((p) => `[An image was here. It is saved at ${p}; read that file to see it again.]`)
+
 function rebuilt(x: Entry, row: Row): Row {
   return {
     role: row.role,
-    text: x.text ?? '',
-    toolUses: (x.tool_calls ?? []).map((c) => ({ tool_use_id: c.id, tool: c.tool, input: c.input })),
+    text: [x.text, ...imageLines(x.images)].filter(Boolean).join('\n\n'),
+    toolUses: callsOf(x),
     ...(x.tool_results
       ? { toolResults: x.tool_results.map((r) => ({
           tool_use_id: r.id,
           isError: Boolean(r.error),
-          text: [r.text, r.attached, ...(r.images ?? []).map((p) => `[An image was here. It is saved at ${p}; read that file to see it again.]`)].filter(Boolean).join('\n\n'),
+          text: [r.text, r.attached, ...imageLines(r.images)].filter(Boolean).join('\n\n'),
         })) }
       : {}),
   }
@@ -291,7 +339,7 @@ export function largest(doc: Doc): string {
 }
 
 export function forkPrompt(path: string, original: string, doc: Doc): string {
-  return `This is the context-fork plugin, which the user installed to keep this session's context small. The main session has paused and waits for you. You are a fork of it, and this message is your whole task: clear what is useless out of the session's transcript file. The main session does the user's work itself once you are done, so do not carry on with that work, and touch no file but this one:
+  return `This is the context-fork plugin, which the user installed to keep this session's context small. The main session has paused and waits for you. You are a fork of it, and this message is your whole task: clear what is useless out of the session's transcript file. The main session does the user's work itself once you are done, so do not carry on with that work, and change no other file but this one:
 ${path}
 
 It is a JSON array, one message per line. You already have the conversation in context, so do not read the whole file; go straight to the messages to change. The system prompt, tool definitions, skill lists and project instructions are not in it and stay as they are. An untouched copy is at ${original}
@@ -309,9 +357,9 @@ Format:
 - Valid JSON, original ids, original order. Notes are the only messages you may add.
 - A tool call and its result go or stay together. A shortened result keeps some text saying what it held.
 - "attached" is text that reached you together with a tool result: messages the user typed while you worked, task reports, a loaded skill. It is lost if you delete it.
-- "images" lists saved copies of a result's images. To take an image out of the context, change that result's "text" and keep "images", so its path stays known.
+- "images" lists saved copies of the images in a result or a user message, or pasted with a message in "attached". To take an image out of the context, change the "text" beside it and keep "images", so its path stays known.
 
-Work with a short script (node or python) that loads the JSON, changes messages by id and writes it back; use Edit for small changes. Only file tools and the shell are available to you here. ${doc.entries.length} messages, ${size(doc.entries)} characters. The largest:
+Work with a short script (node or python) that loads the JSON, changes messages by id and writes it back; use Edit for small changes. Keep scripts and their output in the transcript file's own folder. Read and write UTF-8, and run python with -X utf8: the console cannot print every character. Only file tools and the shell are available to you here. ${doc.entries.length} messages, ${size(doc.entries)} characters. The largest:
 ${largest(doc)}
 
 Reply with one line when the file is ready.`

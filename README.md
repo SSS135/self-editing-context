@@ -18,6 +18,7 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 - `/edit-context` (terminal only) starts an edit at once. The transcript shows it as `/compact by editing (context-fork)`.
 - `/compact` is Claude Code's own. So is the automatic compaction at 90% of the window.
 - Nothing is edited in plan mode.
+- The fork's notes are hidden in the conversation view; ctrl+o shows them.
 - An older session without a counter counts from its size at the resume.
 - In default mode the fork's scripts ask for permission like any other command, marked "from the context-fork plugin". Auto mode decides without a question; without a terminal (`claude -p`) in default mode they are refused.
 - After an edit the screen can keep showing "Waiting for 1 background agent to finish" and "1 agent". The fork has ended; new prompts work.
@@ -31,8 +32,8 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 
 Beside the session's transcript, in `<session id>/context-fork/`:
 
-- `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and pictures from tool results. A line in the edited conversation gives Claude the path of the original.
-- `log.jsonl`: one line per edit (size, attempts, seconds, fork usage) and one with the size after it.
+- `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and pictures from tool results and pasted ones. A line in the edited conversation gives Claude the path of the original.
+- `log.jsonl`: one line per edit (size, attempts, seconds, fork usage) one with the size after it, and one with the size of the lists Claude Code sent again.
 - `counters.json`: where the next edit is due, so a resumed session goes on counting.
 
 The working copy is in `%TEMP%\context-fork\`. Nothing is cleaned up.

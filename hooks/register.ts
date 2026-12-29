@@ -8,9 +8,9 @@
 //   classic.SubagentStop checks the file and sends problems back to the same fork
 //   agent.report         ends the wait and keeps the fork's report out of the conversation
 import { atom, read, update } from 'claude-code'
-import type { EngineInterface, Register, SessionMessage } from 'claude-code'
+import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
-import { build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
+import { NOTE_PREFIX, besideRows, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
 const PLUGIN = 'context-fork'
 const TOOL = 'mcp__context-fork__edit_context'
@@ -23,13 +23,15 @@ const NATIVE_FROM = 0.9
 const RESERVED = 20_000
 const MAX_WAIT_MS = 20 * 60_000
 const POLL_MS = 250
+/** Measured on the tool, agent and skill lists. */
+const LIST_CHARS_PER_TOKEN = 2.5
 const CANCELLED = 'cancelled'
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'SubagentHandback'])
 
 const progress = atom({ plugin: 'context-fork', key: 'progress' } as const, { isEditing: false, attempt: 1, of: 10 } as Progress)
 
 /** One conversation: the main one (`main`) or a subagent's id. */
-type Loop = { tokens: number; window: number; line: number; isRebasing: boolean; steps: number; edits: number }
+type Loop = { tokens: number; window: number; line: number; isRebasing: boolean; steps: number; edits: number; beside?: number }
 type Job = {
   loop: string
   doc: Doc
@@ -158,6 +160,12 @@ async function follow($: Dollar, state: State): Promise<void> {
   await moveThreshold($, state.loops)
 }
 
+async function measureBeside($: Dollar, agentId: string | undefined): Promise<number> {
+  const api = await $.session.messages(agentId ? { as: 'api', agentId } : { as: 'api' })
+  const rows = await $.session.messages(agentId ? { agentId } : {})
+  return Array.isArray(api) && Array.isArray(rows) ? besideRows(api as ApiMessage[], rows as SessionMessage[]) : 0
+}
+
 async function runFork($: Dollar, job: Job, name: string, attempts: number, abandoned: Set<string>): Promise<void> {
   const started = await $.clock.now()
   const spawned = await $.agent.spawn({
@@ -201,10 +209,10 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
   const api = (Array.isArray(read) ? read : []) as ApiMessage[]
 
   const images = new Map<string, string[]>()
-  for (const [i, p] of pictures(api).entries()) {
+  for (const [i, p] of pictures(api, rows).entries()) {
     const path = `${archive}/image-${i + 1}.${p.extension}`
     await $.fs.write(path, { base64: p.base64 })
-    images.set(p.id, [...(images.get(p.id) ?? []), path])
+    images.set(p.of, [...(images.get(p.of) ?? []), path])
   }
   const doc = render(rows, api, images)
   const job: Job = { loop: agentId ?? 'main', doc, path: `${await tempRoot($)}/${name}/transcript.json`, original: `${archive}/original.json`, attempt: 1, isDone: false, isCancelled: false }
@@ -296,6 +304,14 @@ export const register: Register = (on, options) => {
       await follow($, state)
       state.looked = state.session
     }
+    const edited = loops.get(e.agentId ?? 'main')
+    // Claude Code sends its lists again only with the second request after an edit; read here, before the step adds its own.
+    let relisted = 0
+    if (edited?.isRebasing) edited.beside = await measureBeside($, e.agentId)
+    else if (edited?.beside !== undefined) {
+      relisted = Math.max(0, (await measureBeside($, e.agentId)) - edited.beside)
+      edited.beside = undefined
+    }
     const result = yield* next(e)
     const u = result.usage
     if (!u) return result
@@ -309,6 +325,7 @@ export const register: Register = (on, options) => {
     const window = await windowOf($, e.agentId)
     const loop = loopOf(state, key, window)
     loop.window = window
+    const before = loop.tokens
     loop.tokens = sent + u.output_tokens
     loop.steps++
     if (loop.isRebasing) {
@@ -319,6 +336,14 @@ export const register: Register = (on, options) => {
       state.saved[key] = { line: loop.line, isRebasing: false }
       await saveCounters($, state.saved)
       await record($, 'size after', { loop: key, tokens: loop.tokens, nextEditAt: loop.line, requestsSinceLastEdit: requests })
+    } else if (relisted) {
+      const lists = Math.min(Math.round(relisted / LIST_CHARS_PER_TOKEN), sent - before)
+      if (lists > 0) {
+        loop.line = Math.min(loop.line + lists, NATIVE_FROM * window)
+        state.saved[key] = { line: loop.line, isRebasing: false }
+        await saveCounters($, state.saved)
+        await record($, 'lists sent again', { loop: key, tokens: lists, nextEditAt: loop.line })
+      }
     }
     await moveThreshold($, loops)
     return result
@@ -452,6 +477,13 @@ export const register: Register = (on, options) => {
     if (e.status !== 'completed' && !job.checked?.ok) job.failure ??= `the fork ${e.status}${e.text ? `: ${e.text.slice(0, 200)}` : ' without a message'}`
     job.isDone = true
     return { consumed: 'context edit' }
+  })
+
+  // Notes are for Claude: hidden from the conversation view, shown in the full transcript (ctrl+o).
+  on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
+    if (e.props.isExpanded || !e.props.text.trimStart().startsWith(NOTE_PREFIX)) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return h(Box, null) as RenderElement
   })
 
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {

@@ -17,13 +17,15 @@
 | The check covers structure: JSON, known ids, order, roles, call and result pairs, no empty text, smaller than before | Whether a cut was right cannot be checked by a rule |
 | No size target | Owner decision: trim what is useless, mostly tool calls and outputs |
 | The wait is split into short calls of a hidden tool | A hook has a few seconds of its own time; a call in flight does not count, a sleep does |
+| A response with several calls goes back as one row once any row of it was changed | A changed row no longer belongs to its old response; Claude Code then replaced the result of the call by "Tool result missing due to internal error" |
+| The next line is raised by the size of the lists sent again | After an edit Claude Code sends its tool, agent and skill lists again, often only with the second request (17k to 27k tokens). Estimated at 2.5 characters per token, measured on one run |
 | A cancelled fork is stopped from a timer | A hook the user interrupted can make no more calls |
 | After a failure: context unchanged, next try after another `every` tokens | A failing edit would otherwise repeat on every step |
 
 ## What an edit loses
 
 - **Thinking after the first changed message.** It is bound to the exact text before it, and the API drops it without an error. The fork writes notes with decisions and results that were never said in a visible message, not its reasoning.
-- **Pictures in a changed tool result.** They are saved as files and the path is left in the text. Untouched rows keep their pictures.
+- **Pictures in a changed message**, from a tool or pasted. They are saved as files and the path is left in the text. Untouched rows keep their pictures.
 - **Text Claude Code attached to a changed row** (notices, skill bodies). The file shows it as `attached`, so the fork can keep what matters.
 - **Tools loaded through ToolSearch** have to be searched again.
 - **The prompt cache after the first change** is written again.
