@@ -2,6 +2,7 @@
 Nothing here looks for processes by name, parent id, start time or folder. Closing the job, also by the death of the runner, ends exactly its members."""
 import ctypes as C,ctypes.wintypes as W,json,shutil,subprocess,sys,time
 from pathlib import Path
+from locks import lock
 B=Path(__file__).parent;K=C.WinDLL('kernel32',use_last_error=True);P=C.c_void_p
 class Basic(C.Structure):_fields_=[('t1',C.c_int64),('t2',C.c_int64),('LimitFlags',W.DWORD),('w1',C.c_size_t),('w2',C.c_size_t),('n',W.DWORD),('aff',C.c_size_t),('prio',W.DWORD),('sched',W.DWORD)]
 class Ext(C.Structure):_fields_=[('Basic',Basic),('io',C.c_uint64*6),('mem',C.c_size_t*4)]
@@ -52,7 +53,7 @@ class Job:
         """Logs every member (ended.log: time, why, pid, path), then has the system end the job. -> names"""
         if not s.h:return[]
         m=s.members()
-        with open(B/'ended.log','a',encoding='utf8') as f:
+        with lock('ended'),open(B/'ended.log','a',encoding='utf8') as f:
             for i,x in m:f.write(json.dumps(dict(time=time.strftime('%F %T'),session=s.label,why=why,pid=i,path=x))+'\n')
         ok(K.TerminateJobObject(s.h,1),'end job')
         for _ in range(100):

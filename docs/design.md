@@ -81,6 +81,11 @@ Comparison with other projects: `docs/research/`.
 
 2026-12-29, Opus 5.6, one cut at about 122k tokens, then five requests of follow-up work: no cut, `/compact` and context-fork all kept 12 of 12 planted rules and facts, also with the rules buried in long pasted texts; a fresh session kept at most 1. One edit cost $0.58 (fork $0.22, writing the edited conversation to the 1-hour cache $0.36), `/compact` $0.33. After `/compact` Claude printed 22 to 32 known files again, after the edit none. Not covered: sessions with several cuts, 300k contexts, rules nobody states as rules. Details: `docs/research/2026-12-29-benchmark-pilot.md`, scripts in `docs/research/pilot/`.
 
+## SWE-Bench Pro chains
+
+- Chain 1, version 0.1: `docs/research/2026-12-29-benchmark-chain1.md`.
+- Chain 2, commit 232ae09, 12 vuls issues in one session: 5 reminders, no call of `trim_context`, no edit; 12 of 12 solved and 0.98 of the default's cost, so nothing about editing. All reminders came inside an issue; at its end Claude answers and stops, and the next prompt brought none. `docs/research/2026-12-29-benchmark-chain2.md`.
+
 ## Screen after an edit
 
 Recorded frame by frame in the fullscreen terminal. Claude Code swaps in the edited conversation and shows it at several scroll positions within about 0.1 s; the ✂ row follows 0.2 s later and moves the text up once more; the fork's line under the prompt goes after about 1.5 s. Hiding the notes adds nothing: the jumps are the same without it.

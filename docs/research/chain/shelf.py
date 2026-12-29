@@ -3,6 +3,7 @@ import json,os,re,sys
 import own
 from pathlib import Path
 B=Path(__file__).parent;TEMP=Path(os.environ['TEMP']);PR=Path.home()/'.claude/projects';do,SET=sys.argv[1:3];SH=B/'shelf'/SET;M=SH/'moved.json'
+DIR=(json.load(open(B/'sets.json'))[SET].get('project') or dict(dir='openlibrary'))['dir']
 moved=json.load(open(M)) if M.exists() else []
 if do=='hide':
     ids=own.sessions(SET)
@@ -11,7 +12,7 @@ if do=='hide':
     for f in fold:
         if (TEMP/f).exists():own.need(TEMP/f);src.append(TEMP/f)
     for f in fold:
-        p=PR/re.sub(r'[^A-Za-z0-9]','-',str(TEMP/f/'openlibrary'))
+        p=PR/re.sub(r'[^A-Za-z0-9]','-',str(TEMP/f/DIR))
         if p.exists():
             other={x.stem for x in p.glob('*.jsonl')}-own.sessions()
             if other:raise RuntimeError(f'{p} also holds sessions that are not ours: {other}')

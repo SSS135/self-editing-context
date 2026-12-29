@@ -1,35 +1,45 @@
 """Containers, the command service behind dev.sh, patches and grading."""
-import own
+import own,locks
 from own import rmtree
 import gzip,http.server,io,json,os,re,shutil,stat,subprocess,tarfile,tempfile,threading,time,uuid
 from pathlib import Path
-B=Path(__file__).parent;TASKS=B/'src/tasks.tar.gz';IMG='ghcr.io/scaleapi/swe-bench_pro-v2:'
+B=Path(__file__).parent;TASKS=[B/'src/tasks.tar.gz',B/'src/tasks2.tar.gz'];IMG='ghcr.io/scaleapi/swe-bench_pro-v2:'
 LOW=subprocess.BELOW_NORMAL_PRIORITY_CLASS
 ENV={**os.environ,'MSYS_NO_PATHCONV':'1','GIT_CONFIG_GLOBAL':'NUL','GIT_CONFIG_SYSTEM':'NUL','GIT_TERMINAL_PROMPT':'0'}
-SLOTS=threading.Semaphore(4)
+WARM=B/'warm.json'      # issue -> own image: the official one plus a filled Go build cache (tools/warm.py)
+def image(i,official=False):
+    w=json.loads(WARM.read_text()) if WARM.exists() and not official else {}
+    return w.get(i) or IMG+i
+SLOTS=locks.Slots('container',6)      # over all runners; 6 x 4300 MB = 25.2 GiB, 6 x 1.33 = 8 CPUs
 def sh(cmd,inp=None,timeout=900,cwd=None,env=None,ok=True):
     p=subprocess.run(cmd,input=inp,capture_output=True,timeout=timeout,cwd=cwd,env=env or ENV,creationflags=LOW)
     if ok and p.returncode:raise RuntimeError(f"{' '.join(map(str,cmd))[:200]} -> {p.returncode}: {(p.stderr or p.stdout)[-600:].decode('utf8','replace')}")
     return p
-_T={}
+_T={};_TL=threading.Lock()
 def task(i):
     """All files of one official task directory, from the packed copy."""
-    if not _T:
-        with tarfile.open(TASKS) as t:
-            for m in t:
-                if m.isfile():
-                    a,b=m.name.split('/',1);_T.setdefault(a,{})[b]=t.extractfile(m).read()
+    with _TL:      # several threads ask at once
+        if not _T:
+            d={}
+            for f in TASKS:
+                with tarfile.open(f) as t:
+                    for m in t:
+                        if m.isfile():
+                            a,b=m.name.split('/',1);d.setdefault(a,{})[b]=t.extractfile(m).read()
+            _T.update(d)
     return _T[i]
 def issue_text(i):
     t=task(i)['instruction.md'].decode('utf8');return re.search(r'<pr_description>\s*(.*?)\s*</pr_description>',t,re.S).group(1)
 class Box:
-    """One issue container. Counts against the limit of four."""
-    def __init__(s,i,name=None):
-        SLOTS.acquire();s.i=i;s.name=name or 'ol-'+uuid.uuid4().hex[:8];s.applied=None;s.id=None
+    """One issue container. Counts against the limit of six over all runners."""
+    def __init__(s,i,name=None,official=False):
+        t=time.time()
+        while locks.free_gb()<10 and SLOTS.used()>=3 and time.time()-t<2400:time.sleep(10)      # short of memory: at most three containers
+        s.slot=SLOTS.get();s.i=i;s.img=image(i,official);s.name=name or 'ol-'+uuid.uuid4().hex[:8];s.applied=None;s.id=None
         try:s.start()
-        except BaseException:SLOTS.release();raise
+        except BaseException:locks.free(s.slot);raise
     def start(s):
-        r=sh(['docker','run','-d','--init','--name',s.name,'--network','none','--cpus','2','--memory','6g','--pids-limit','2000','--entrypoint','sleep',IMG+s.i,'infinity']);s.id=r.stdout.decode().strip().splitlines()[-1];s.applied=None
+        r=sh(['docker','run','-d','--init','--name',s.name,'--network','none','--cpus','1.33','--memory','4300m','-e','GOMAXPROCS=2','--pids-limit','2000','--entrypoint','sleep',s.img,'infinity']);s.id=r.stdout.decode().strip().splitlines()[-1];s.applied=None
         if not re.fullmatch('[0-9a-f]{64}',s.id):raise RuntimeError('no container id: '+s.id[:200])
         own.note(kind='container',id=s.id,name=s.name)
     def remove(s):
@@ -52,11 +62,14 @@ class Box:
             if not patch or s.ex('git','apply','--whitespace=nowarn','-',inp=patch,ok=False).returncode==0:s.applied=patch or None;return
         raise RuntimeError('patch does not apply')
     def close(s):
-        try:s.remove()
-        finally:SLOTS.release()
-def checkout(box,ws,keep=('dev.sh',)):
+        try:
+            try:s.ex('python3','-',inp=(B/'evict.py').read_bytes(),ok=False,timeout=60)      # page cache of its image back to Windows
+            except Exception:pass
+            s.remove()
+        finally:locks.free(s.slot)
+def checkout(box,ws,name='openlibrary',title='Open Library',keep=('dev.sh',)):
     """Replaces the working folder by the issue's starting commit as a repository with one commit."""
-    r=box.ex('sh','-c','git config --global --add safe.directory "*" >/dev/null 2>&1; c=$(GIT_AUTHOR_NAME=openlibrary GIT_AUTHOR_EMAIL=dev@localhost GIT_COMMITTER_NAME=openlibrary GIT_COMMITTER_EMAIL=dev@localhost git commit-tree "HEAD^{tree}" -m "Open Library source") && git update-ref refs/heads/zz-export $c && git bundle create /tmp/x.bundle refs/heads/zz-export >&2; git update-ref -d refs/heads/zz-export; cat /tmp/x.bundle; rm /tmp/x.bundle')
+    r=box.ex('sh','-c','git config --global --add safe.directory "*" >/dev/null 2>&1; c=$(GIT_AUTHOR_NAME=@N GIT_AUTHOR_EMAIL=dev@localhost GIT_COMMITTER_NAME=@N GIT_COMMITTER_EMAIL=dev@localhost git commit-tree "HEAD^{tree}" -m "@T source") && git update-ref refs/heads/zz-export $c && git bundle create /tmp/x.bundle refs/heads/zz-export >&2; git update-ref -d refs/heads/zz-export; cat /tmp/x.bundle; rm /tmp/x.bundle'.replace('@N',name).replace('@T',title))
     ws=own.folder(ws)
     for c in ws.iterdir():
         if c.name in keep:continue
@@ -78,9 +91,9 @@ def patch(ws,base,index=None):
         e={**ENV,'GIT_INDEX_FILE':str(f)};g=lambda *a:sh(['git','-c','core.autocrlf=input','-c','core.safecrlf=false',*a],cwd=ws,env=e)
         if not f.exists():g('read-tree',base)
         g('add','-A','.');return g('diff','--cached','--binary','--no-color','--no-ext-diff','--no-textconv',base).stdout
-def grade(i,p,out=None):
+def grade(i,p,out=None,official=False):
     """Official verifier in a fresh container on the patch alone. -> dict"""
-    t0=time.time();b=Box(i)
+    t0=time.time();b=Box(i,official=official)
     try:
         err=None
         if p.strip():
@@ -95,9 +108,8 @@ def grade(i,p,out=None):
     finally:b.close()
 DEV='''#!/usr/bin/env bash
 # Runs a command in the project's Linux development environment, on the files of this folder as they are now.
-#   ./dev.sh pytest openlibrary/tests/core
-#   ./dev.sh python -c 'import web; print(web.__version__)'
-# Only the files of this folder exist there (scripts from elsewhere: ./dev.sh python - < file). No network. A command is stopped after 10 minutes.
+@EXAMPLES@
+# Only the files of this folder exist there (@ELSE@). No network. A command is stopped after 10 minutes.
 cd "$(dirname "$0")" || exit 1
 # Is there standard input to pass on? An open pipe that stays silent for 2 seconds counts as none.
 given() {
@@ -113,7 +125,8 @@ cat "$out"; exit "${code:-1}"
 '''
 class Service:
     """Answers dev.sh of one working folder."""
-    def __init__(s,ws,log,port=0):
+    def __init__(s,ws,log,port=0,texts=None):
+        s.texts=texts or dict(EXAMPLES="#   ./dev.sh pytest openlibrary/tests/core\n#   ./dev.sh python -c 'import web; print(web.__version__)'",ELSE='scripts from elsewhere: ./dev.sh python - < file')
         s.ws=Path(ws);s.log=log;s.box=None;s.base=None;s.lock=threading.Lock();s.errors=0
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(h):
@@ -135,4 +148,6 @@ class Service:
     def index(s):
         d=B/'index';d.mkdir(exist_ok=True);return d/f'{s.port}-{s.base[:12]}'
     def write(s):
-        own.folder(s.ws.parent);own.folder(s.ws);(s.ws/'dev.sh').write_text(DEV.replace('@PORT@',str(s.port)),newline='\n')
+        own.folder(s.ws.parent);own.folder(s.ws);t=DEV.replace('@PORT@',str(s.port))
+        for k,v in s.texts.items():t=t.replace(f'@{k}@',v)
+        (s.ws/'dev.sh').write_text(t,newline='\n')
