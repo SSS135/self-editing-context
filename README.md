@@ -13,7 +13,7 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 
 ## In a session
 
-- The spinner reads "Editing context", with the attempt number from the second one on. A toast reports the result.
+- The spinner of the conversation being edited, main or subagent, reads "Editing context", with the attempt number from the second one on. A toast reports the result.
 - Esc cancels the edit and the turn. The context stays as it was, and the next edit waits for another 100k.
 - `/edit-context` (terminal only) starts an edit at once. The transcript shows it as `/compact by editing (context-fork)`.
 - `/compact` is Claude Code's own. So is the automatic compaction at 90% of the window.
@@ -33,7 +33,7 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 Beside the session's transcript, in `<session id>/context-fork/`:
 
 - `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and pictures from tool results and pasted ones. A line in the edited conversation gives Claude the path of the original.
-- `log.jsonl`: one line per edit (size, attempts, seconds, fork usage) one with the size after it, and one with the size of the lists Claude Code sent again.
+- `log.jsonl`: one line per edit (size, attempts, seconds, fork usage) one with the size after it, and one with the size of the lists Claude Code sent again. `edit did not start` marks a conversation past its line that Claude Code did not offer for compaction, with the threshold Claude Code went by.
 - `counters.json`: where the next edit is due, so a resumed session goes on counting.
 
 The working copy is in `%TEMP%\context-fork\`. Nothing is cleaned up.

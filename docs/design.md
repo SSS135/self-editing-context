@@ -48,3 +48,7 @@ An edit at 100k has to free about 36% to pay for its cache write within the next
 Subagents: a background Opus subagent at the normal 100k setting went from 118k to 36k tokens in the middle of its work, and its list of findings was complete.
 
 Lost thinking: four register puzzles, first half solved step by step, then the last part. With no edit, with a context edit (about 121k to 55k tokens) and with only the thinking removed, all 12 final answers were right. Claude had written its result of the first half in a visible message, so this shows that an edit keeps such results, not what happens to one that exists only in thinking. The final reply took 440 to 570 thinking tokens after an edit against 120 to 140 without one, so part of the work was done again. An earlier version that forbade writing them was stopped by Claude's safeguards; there the copies without thinking worked everything out again and were right.
+
+## Open: an edit that did not start
+
+2026-12-29, one session (Opus 5.6, 400k window): due at 217k, edited only at 367k, which is Claude Code's threshold without `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE`, although the variable held the right value (58). Not reproduced with: the mod loaded after the start, a native `/compact` before that, `/edit-context` before the growth, a fixed 400k window. The log line `edit did not start` is there to catch the next case.

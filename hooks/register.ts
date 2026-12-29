@@ -23,15 +23,16 @@ const NATIVE_FROM = 0.9
 const RESERVED = 20_000
 const MAX_WAIT_MS = 20 * 60_000
 const POLL_MS = 250
+const MISSED_BY = 5000
 /** Measured on the tool, agent and skill lists. */
 const LIST_CHARS_PER_TOKEN = 2.5
 const CANCELLED = 'cancelled'
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'SubagentHandback'])
 
-const progress = atom({ plugin: 'context-fork', key: 'progress' } as const, { isEditing: false, attempt: 1, of: 10 } as Progress)
+const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
 /** One conversation: the main one (`main`) or a subagent's id. */
-type Loop = { tokens: number; window: number; line: number; isRebasing: boolean; steps: number; edits: number; beside?: number }
+type Loop = { tokens: number; window: number; line: number; isRebasing: boolean; steps: number; edits: number; beside?: number; missed?: number }
 type Job = {
   loop: string
   doc: Doc
@@ -164,6 +165,18 @@ async function measureBeside($: Dollar, agentId: string | undefined): Promise<nu
   const api = await $.session.messages(agentId ? { as: 'api', agentId } : { as: 'api' })
   const rows = await $.session.messages(agentId ? { agentId } : {})
   return Array.isArray(api) && Array.isArray(rows) ? besideRows(api as ApiMessage[], rows as SessionMessage[]) : 0
+}
+
+/** Claude Code compacts before a request; one that starts well past the threshold means it did not, and the log then holds what it went by. */
+async function noteMissed($: Dollar, key: string, loop: Loop): Promise<void> {
+  if (loop.missed === loop.line || shareOf(loop, (await engineMode($)) === 'plan') >= NATIVE_FROM * 100) return
+  if (loop.tokens < (shareOf(loop, false) / 100) * loop.window + MISSED_BY) return
+  loop.missed = loop.line
+  const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
+  await record($, 'edit did not start', {
+    loop: key, tokens: loop.tokens, line: loop.line, window: loop.window, percentSet: await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE'),
+    engineThreshold: breakdown?.autoCompactThreshold, engineWindow: breakdown?.rawMaxTokens, windowFrom: breakdown?.autocompactSource, isAutoCompactEnabled: breakdown?.isAutoCompactEnabled,
+  })
 }
 
 async function runFork($: Dollar, job: Job, name: string, attempts: number, abandoned: Set<string>): Promise<void> {
@@ -305,6 +318,7 @@ export const register: Register = (on, options) => {
       state.looked = state.session
     }
     const edited = loops.get(e.agentId ?? 'main')
+    if (edited) await noteMissed($, e.agentId ?? 'main', edited).catch(() => undefined)
     // Claude Code sends its lists again only with the second request after an edit; read here, before the step adds its own.
     let relisted = 0
     if (edited?.isRebasing) edited.beside = await measureBeside($, e.agentId)
@@ -392,14 +406,15 @@ export const register: Register = (on, options) => {
       if (loop.isRebasing || isPlan) return isNearLimit ? native() : { skip: 'context edits wait' }
     }
 
-    await update($, progress, () => ({ isEditing: true, attempt: 1, of: attempts }))
+    const place = e.agentId ?? 'main'
+    await update($, progress, (p) => ({ attempts: { ...p.attempts, [place]: 1 }, of: attempts }))
     let outcome: Outcome
     try {
       outcome = await editContext($, e.messages, e.agentId, loop, jobs, abandoned, attempts, next.signal)
     } catch (error) {
       outcome = { why: error instanceof Error ? error.message : String(error), isError: true }
     } finally {
-      await update($, progress, (p) => ({ ...p, isEditing: jobs.size > 0 }))
+      await update($, progress, (p) => ({ ...p, attempts: Object.fromEntries(Object.entries(p.attempts).filter(([key]) => key !== place)) }))
     }
     if (next.signal.aborted) outcome = { why: CANCELLED, isError: false }
     loop.edits++
@@ -467,7 +482,7 @@ export const register: Register = (on, options) => {
     if (checked.ok || job.attempt >= attempts) return next(e)
     const text2 = fixPrompt(job.path, checked.problems, job.attempt, attempts)
     job.attempt++
-    await update($, progress, () => ({ isEditing: true, attempt: job.attempt, of: attempts }))
+    await update($, progress, (p) => ({ attempts: { ...p.attempts, [job.loop]: job.attempt }, of: attempts }))
     return { block: text2 }
   })
 
@@ -488,7 +503,10 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
     const p = await read($, progress)
-    if (!p.isEditing) return next(e)
-    return next({ ...e, props: { ...e.props, message: `Editing context${p.attempt > 1 ? ` (attempt ${p.attempt} of ${p.of})` : ''}` } })
+    if (!Object.keys(p.attempts).length) return next(e)
+    // An agent's spinner has the agent's id; the message belongs only where the edit runs.
+    const attempt = p.attempts[e.requestId] ?? ((await $.agent.list()).some((a) => a.id === e.requestId) ? undefined : p.attempts.main)
+    if (!attempt) return next(e)
+    return next({ ...e, props: { ...e.props, message: `Editing context${attempt > 1 ? ` (attempt ${attempt} of ${p.of})` : ''}` } })
   })
 }
