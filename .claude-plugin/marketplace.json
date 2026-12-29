@@ -1,0 +1,6 @@
+{
+  "name": "context-fork",
+  "description": "A fork of the session edits its context.",
+  "owner": { "name": "SSS135" },
+  "plugins": [{ "name": "context-fork", "source": "./" }]
+}

@@ -1,0 +1,321 @@
+// The transcript file a fork edits: rendering, checking, and turning it back into rows.
+// Pure functions, no engine calls.
+//
+// Rows the fork leaves alone go back with their engine `handle`: they keep images, thinking and
+// the text the engine attached to them. A row it changes is rebuilt from text and loses those,
+// so attached text and image paths are shown in the file and written into the rebuilt row.
+import type { SessionMessage } from 'claude-code'
+
+export type ApiMessage = { role: string; content: { type: string; [field: string]: unknown }[] }
+type Result = { id: string; error?: true; text: string; attached?: string; images?: string[] }
+export type Entry = {
+  id: string
+  role: 'user' | 'assistant' | 'note'
+  text?: string
+  tool_calls?: { id: string; tool: string; input: Record<string, unknown> }[]
+  tool_results?: Result[]
+}
+type Row = SessionMessage
+/** `hidden`: rows with nothing to show (thinking), which live and die with the entry they precede. */
+export type Doc = { entries: Entry[]; rows: Row[]; hidden: Row[][]; tail: Row[]; groups: string[]; text: string }
+
+export const NOTE_PREFIX = '[Context note, written while editing this context; not a message from the user]'
+const ATTACHED = /The user sent a new message while you were working|<task-notification>|^\s*Base directory for this skill:/
+
+const textOf = (content: unknown): string =>
+  typeof content === 'string' ? content : Array.isArray(content) ? content.filter((b) => b?.type === 'text').map((b) => String(b.text ?? '')).join('\n') : ''
+
+/** What the engine attached to each tool result and the model still needs: typed messages, task reports, skills. */
+export function attachments(api: readonly ApiMessage[], rows: readonly Row[]): Map<string, string> {
+  const own = new Map(rows.flatMap((m) => (m.toolResults ?? []).map((r) => [r.tool_use_id, r.text] as const)))
+  const out = new Map<string, string>()
+  for (const m of api) {
+    if (m.role !== 'user') continue
+    let last: string | undefined
+    for (const b of m.content) {
+      let extra = ''
+      if (b.type === 'tool_result') {
+        last = String(b.tool_use_id)
+        const all = textOf(b.content)
+        const said = own.get(last) ?? ''
+        extra = all.startsWith(said) ? all.slice(said.length) : ''
+      } else if (b.type === 'text' && last) extra = String(b.text ?? '')
+      if (!last || !extra) continue
+      const parts = ATTACHED.test(extra) && !extra.includes('<system-reminder>') ? [extra] : (extra.match(/<system-reminder>[\s\S]*?<\/system-reminder>/g) ?? []).filter((x) => ATTACHED.test(x))
+      if (parts.length) out.set(last, [out.get(last), ...parts].filter(Boolean).join('\n').trim())
+    }
+  }
+  return out
+}
+
+export type Picture = { id: string; base64: string; extension: string }
+/** Images inside tool results, by the call that returned them. */
+export function pictures(api: readonly ApiMessage[]): Picture[] {
+  return api.flatMap((m) => m.content.flatMap((b) => {
+    if (b.type !== 'tool_result' || !Array.isArray(b.content)) return []
+    return b.content.flatMap((x) => (x?.type === 'image' && typeof x.source?.data === 'string' ? [{ id: String(b.tool_use_id), base64: x.source.data, extension: String(x.source.media_type ?? 'image/png').split('/')[1]! }] : []))
+  }))
+}
+
+const isEmpty = (m: Row): boolean => !m.text.trim() && !m.toolUses.length && !m.toolResults?.length
+
+export function render(all: readonly Row[], api: readonly ApiMessage[], images: ReadonlyMap<string, string[]>): Doc {
+  const attached = attachments(api, all)
+  const rows: Row[] = []
+  const hidden: Row[][] = []
+  let waiting: Row[] = []
+  for (const m of all) {
+    if (isEmpty(m)) {
+      waiting.push(m)
+      continue
+    }
+    rows.push(m)
+    hidden.push(waiting)
+    waiting = []
+  }
+  const entries = rows.map((m, i): Entry => ({
+    id: `m${i + 1}`,
+    role: m.role,
+    ...(m.text ? { text: m.text } : {}),
+    ...(m.toolUses.length ? { tool_calls: m.toolUses.map((t) => ({ id: t.tool_use_id, tool: t.tool, input: t.input })) } : {}),
+    ...(m.toolResults?.length
+      ? { tool_results: m.toolResults.map((r) => ({
+          id: r.tool_use_id,
+          ...(r.isError ? { error: true as const } : {}),
+          text: r.text,
+          ...(attached.has(r.tool_use_id) ? { attached: attached.get(r.tool_use_id)! } : {}),
+          ...(images.has(r.tool_use_id) ? { images: images.get(r.tool_use_id)! } : {}),
+        })) }
+      : {}),
+  }))
+  return { entries, rows, hidden, tail: waiting, groups: groupsOf(entries, api), text: serialize(entries) }
+}
+
+/** One response of the model and its results form a group; no note may go inside one. */
+function groupsOf(entries: readonly Entry[], api: readonly ApiMessage[]): string[] {
+  const batch = new Map<string, string>()
+  api.forEach((m, i) => {
+    if (m.role === 'assistant') for (const b of m.content) if (b.type === 'tool_use') batch.set(String(b.id), `r${i}`)
+  })
+  const of = (x: Entry): string | undefined => {
+    const id = x.tool_calls?.[0]?.id ?? x.tool_results?.[0]?.id
+    return id === undefined ? undefined : (batch.get(id) ?? id)
+  }
+  return entries.map((x, i) => {
+    const next = entries[i + 1]
+    return of(x) ?? (x.role === 'assistant' && next?.role === 'assistant' ? of(next) : undefined) ?? x.id
+  })
+}
+
+/** One message per line, so a line number names a message. */
+export const serialize = (entries: readonly Entry[]): string => `[\n${entries.map((x) => JSON.stringify(x)).join(',\n')}\n]\n`
+export const size = (entries: readonly Entry[]): number => entries.reduce((n, x) => n + JSON.stringify(x).length, 0)
+
+/** Key order does not matter when two values are compared. */
+function canonical(x: unknown): string {
+  if (Array.isArray(x)) return `[${x.map(canonical).join(',')}]`
+  if (x && typeof x === 'object') return `{${Object.entries(x).sort(([a], [b]) => (a < b ? -1 : 1)).map(([k, v]) => `${JSON.stringify(k)}:${canonical(v)}`).join(',')}}`
+  return JSON.stringify(x) ?? 'null'
+}
+
+const isRecord = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
+const isOptional = (x: unknown, type: 'string' | 'boolean'): boolean => x === undefined || typeof x === type
+const MAX_PROBLEMS = 12
+
+export type Checked = { ok: true; entries: Entry[]; isUnchanged: boolean } | { ok: false; problems: string[] }
+
+const unknownKeys = (x: Record<string, unknown>, known: readonly string[], at: string): string[] => Object.keys(x).filter((k) => !known.includes(k)).map((k) => `${at}: unknown field "${k}"`)
+
+function shapeProblems(x: unknown, at: string): string[] {
+  if (!isRecord(x)) return [`${at}: not an object`]
+  const out = unknownKeys(x, ['id', 'role', 'text', 'tool_calls', 'tool_results'], at)
+  if (typeof x.id !== 'string' || !x.id) out.push(`${at}: "id" must be a string`)
+  if (x.role !== 'user' && x.role !== 'assistant' && x.role !== 'note') out.push(`${at}: "role" must be user, assistant or note`)
+  if (!isOptional(x.text, 'string')) out.push(`${at}: "text" must be a string`)
+  if (x.tool_calls !== undefined) {
+    if (!Array.isArray(x.tool_calls)) out.push(`${at}: "tool_calls" must be a list`)
+    else for (const c of x.tool_calls) {
+      if (!isRecord(c) || typeof c.id !== 'string' || typeof c.tool !== 'string' || !isRecord(c.input)) out.push(`${at}: a tool call must be { id, tool, input }, with "input" an object`)
+      else out.push(...unknownKeys(c, ['id', 'tool', 'input'], at))
+    }
+  }
+  if (x.tool_results !== undefined) {
+    if (!Array.isArray(x.tool_results)) out.push(`${at}: "tool_results" must be a list`)
+    else for (const r of x.tool_results) {
+      if (!isRecord(r) || typeof r.id !== 'string' || typeof r.text !== 'string' || !isOptional(r.error, 'boolean') || !isOptional(r.attached, 'string') || !(r.images === undefined || (Array.isArray(r.images) && r.images.every((p) => typeof p === 'string')))) out.push(`${at}: a tool result must be { id, text } with optional "error", "attached" and "images"`)
+      else out.push(...unknownKeys(r, ['id', 'error', 'text', 'attached', 'images'], at))
+    }
+  }
+  return out
+}
+
+/** Structure only: whether the right things were removed is the fork's judgement. */
+export function check(text: string, doc: Doc): Checked {
+  let raw: unknown
+  try {
+    raw = JSON.parse(text.replace(/^\uFEFF/, ''))
+  } catch (error) {
+    return { ok: false, problems: [`not valid JSON: ${error instanceof Error ? error.message : String(error)}`] }
+  }
+  if (!Array.isArray(raw)) return { ok: false, problems: ['the file must hold one JSON array of messages'] }
+  const shape = raw.flatMap((x, i) => shapeProblems(x, isRecord(x) && typeof x.id === 'string' ? x.id : `item ${i + 1}`))
+  if (shape.length) return { ok: false, problems: shape.slice(0, MAX_PROBLEMS) }
+  const entries = raw as Entry[]
+
+  const problems: string[] = []
+  const position = new Map(doc.entries.map((x, i) => [x.id, i]))
+  const seen = new Set<string>()
+  let last = -1
+  for (const x of entries) {
+    if (seen.has(x.id)) problems.push(`${x.id}: appears twice`)
+    seen.add(x.id)
+    const at = position.get(x.id)
+    if (x.role === 'note') {
+      if (at !== undefined) problems.push(`${x.id}: a note needs an id of its own, such as "note1"`)
+      if (!x.text?.trim() || x.tool_calls || x.tool_results) problems.push(`${x.id}: a note holds non-empty "text" and nothing else`)
+      continue
+    }
+    if (at === undefined) {
+      problems.push(`${x.id}: no such message in the original; to add text use role "note"`)
+      continue
+    }
+    if (at < last) problems.push(`${x.id}: out of order; messages keep their original order`)
+    last = Math.max(last, at)
+    const was = doc.entries[at]!
+    if (x.role !== was.role) problems.push(`${x.id}: role was "${was.role}"`)
+    if (!x.text?.trim() && !x.tool_calls?.length && !x.tool_results?.length) problems.push(`${x.id}: is empty; delete the whole message instead`)
+    const calls = new Map((was.tool_calls ?? []).map((c) => [c.id, c.tool]))
+    for (const c of x.tool_calls ?? []) if (calls.get(c.id) !== c.tool) problems.push(`${x.id}: tool call ${c.id} (${c.tool}) was not in this message`)
+    const results = new Map((was.tool_results ?? []).map((r) => [r.id, r]))
+    for (const r of x.tool_results ?? []) {
+      const old = results.get(r.id)
+      if (!old) problems.push(`${x.id}: tool result ${r.id} was not in this message`)
+      else if (Boolean(old.error) !== Boolean(r.error)) problems.push(`${x.id}: "error" of tool result ${r.id} was changed`)
+      else if (!r.text.trim() && canonical(r) !== canonical(old)) problems.push(`${x.id}: tool result ${r.id} was changed and has no text; leave a short stub saying what it held`)
+    }
+  }
+  problems.push(...pairProblems(entries, doc))
+  if (!entries.some((x) => x.role !== 'note')) problems.push('no message of the conversation is left')
+  const isUnchanged = canonical(entries) === canonical(doc.entries)
+  if (!problems.length && !isUnchanged && size(entries) >= size(doc.entries)) problems.push('the conversation is not smaller than before')
+  return problems.length ? { ok: false, problems: problems.slice(0, MAX_PROBLEMS) } : { ok: true, entries, isUnchanged }
+}
+
+/** The API's rule: no result without its call, and no answered call without its result. */
+function pairProblems(entries: readonly Entry[], doc: Doc): string[] {
+  const ids = (list: readonly Entry[]) => ({
+    calls: new Map(list.flatMap((x) => (x.tool_calls ?? []).map((c) => [c.id, x.id] as const))),
+    results: new Map(list.flatMap((x) => (x.tool_results ?? []).map((r) => [r.id, x.id] as const))),
+  })
+  const was = ids(doc.entries)
+  const now = ids(entries)
+  const out: string[] = []
+  for (const [id, at] of now.calls) if (was.results.has(id) && !now.results.has(id)) out.push(`${at}: tool call ${id} has lost its result; delete or keep both`)
+  for (const [id, at] of now.results) if (was.calls.has(id) && !now.calls.has(id)) out.push(`${at}: tool result ${id} has lost its call; delete or keep both`)
+  return out
+}
+
+/** The rows the engine is handed. */
+export function build(entries: readonly Entry[], doc: Doc, archive: string): Row[] {
+  const position = new Map(doc.entries.map((x, i) => [x.id, i]))
+  const note = (text: string): Row => ({ role: 'user', text: `${NOTE_PREFIX}\n${text}`, toolUses: [] })
+  const out: Row[] = []
+  let group: string | undefined
+  let groupStart = 0
+  let notes: Row[] = []
+  let isMarked = false
+  let expected = 0
+  const mark = (): void => {
+    if (isMarked) return
+    isMarked = true
+    notes.unshift(note(`Parts of this conversation from here on were removed or shortened to free context. The full text is in ${archive} (JSON, one message per line). Search it when a detail is missing.`))
+  }
+  for (const x of entries) {
+    const at = position.get(x.id)
+    if (at === undefined) {
+      mark()
+      notes.push(note(x.text ?? ''))
+      continue
+    }
+    const row = doc.rows[at]!
+    const isSame = canonical(x) === canonical(doc.entries[at])
+    if (!isSame || at !== expected) mark()
+    expected = at + 1
+    if (doc.groups[at] !== group) {
+      group = doc.groups[at]
+      groupStart = out.length
+    }
+    // A note that fell inside a group goes ahead of it.
+    if (notes.length) {
+      out.splice(groupStart, 0, ...notes)
+      groupStart += notes.length
+      notes = []
+    }
+    if (isSame) out.push(...doc.hidden[at]!, row)
+    else out.push(rebuilt(x, row))
+  }
+  if (expected !== doc.entries.length) mark()
+  out.push(...notes)
+  if (expected === doc.entries.length) out.push(...doc.tail)
+  // A call row also holds its result's text: keep the two the same.
+  const final = new Map(out.flatMap((m) => (m.toolResults ?? []).map((r) => [r.tool_use_id, r.text] as const)))
+  return out.map((m) => (!m.handle && m.toolUses.length ? { ...m, toolUses: m.toolUses.map((t) => (final.has(t.tool_use_id) ? { ...t, text: final.get(t.tool_use_id)! } : t)) } : m))
+}
+
+function rebuilt(x: Entry, row: Row): Row {
+  return {
+    role: row.role,
+    text: x.text ?? '',
+    toolUses: (x.tool_calls ?? []).map((c) => ({ tool_use_id: c.id, tool: c.tool, input: c.input })),
+    ...(x.tool_results
+      ? { toolResults: x.tool_results.map((r) => ({
+          tool_use_id: r.id,
+          isError: Boolean(r.error),
+          text: [r.text, r.attached, ...(r.images ?? []).map((p) => `[An image was here. It is saved at ${p}; read that file to see it again.]`)].filter(Boolean).join('\n\n'),
+        })) }
+      : {}),
+  }
+}
+
+const LARGEST = 25
+export function largest(doc: Doc): string {
+  return doc.entries
+    .map((x, i) => ({ x, line: i + 2, chars: JSON.stringify(x).length }))
+    .sort((a, b) => b.chars - a.chars)
+    .slice(0, LARGEST)
+    .map(({ x, line, chars }) => {
+      const what = x.tool_results ? `tool result${x.tool_results.some((r) => r.images) ? ' with an image' : ''}` : x.tool_calls ? `calls ${x.tool_calls.map((c) => c.tool).join(', ')}` : 'text'
+      return `- ${x.id} (line ${line}): ${chars} characters, ${x.role}, ${what}`
+    })
+    .join('\n')
+}
+
+export function forkPrompt(path: string, original: string, doc: Doc): string {
+  return `This is the context-fork plugin, which the user installed to keep this session's context small. The main session has paused and waits for you. You are a fork of it, and this message is your whole task: clear what is useless out of the session's transcript file. The main session does the user's work itself once you are done, so do not carry on with that work, and touch no file but this one:
+${path}
+
+It is a JSON array, one message per line. You already have the conversation in context, so do not read the whole file; go straight to the messages to change. The system prompt, tool definitions, skill lists and project instructions are not in it and stay as they are. An untouched copy is at ${original}
+
+When you stop, the file is checked and becomes the main session's conversation. Decide what that session still needs:
+- Trim or summarize what is useless by now, mostly tool calls and their outputs: old output, superseded file reads, dead ends, repeated status.
+- Keep decisions and their reasons, constraints, open problems, exact paths, names and numbers still in use, and what was tried and failed.
+- Where you remove a stretch, leave its decisions and results in a note on a line of its own: {"id":"note1","role":"note","text":"..."}
+- Edit or delete a message the user wrote only if you are absolutely sure it is no longer relevant, or if it is a large paste. The user's rules and wishes stay in their own words. The same holds for user messages inside "attached".
+- Leave the newest messages alone.
+- Leave a message fully alone where you can: a changed message loses its images and any thinking after the first change is lost.
+- There is no size to reach. If nothing is useless, leave the file as it is.
+
+Format:
+- Valid JSON, original ids, original order. Notes are the only messages you may add.
+- A tool call and its result go or stay together. A shortened result keeps some text saying what it held.
+- "attached" is text that reached you together with a tool result: messages the user typed while you worked, task reports, a loaded skill. It is lost if you delete it.
+- "images" lists saved copies of a result's images. To take an image out of the context, change that result's "text" and keep "images", so its path stays known.
+
+Work with a short script (node or python) that loads the JSON, changes messages by id and writes it back; use Edit for small changes. Only file tools and the shell are available to you here. ${doc.entries.length} messages, ${size(doc.entries)} characters. The largest:
+${largest(doc)}
+
+Reply with one line when the file is ready.`
+}
+
+export const fixPrompt = (path: string, problems: readonly string[], attempt: number, of: number): string =>
+  `The context-fork plugin checked ${path} (attempt ${attempt} of ${of}) and cannot use it yet. Fix this in the file, then stop again:\n${problems.map((p) => `- ${p}`).join('\n')}`
