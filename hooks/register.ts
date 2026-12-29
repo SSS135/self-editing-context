@@ -161,9 +161,12 @@ async function follow($: Dollar, state: State): Promise<void> {
   await moveThreshold($, state.loops)
 }
 
-/** Tells the person what was cut: a line that stays at this point of the conversation (the model never reads it); for a subagent, whose screen has no such line, a toast. */
+/** Tells the person what was cut: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
 async function tell($: Dollar, text: string, agentId: string | undefined): Promise<void> {
-  if (agentId === undefined) return $.ui.log(`Context edited: ${text}`)
+  if (agentId === undefined) {
+    await $.session.append({ message: { type: 'system', name: 'context-fork.edited', content: [{ type: 'text', text: `Context edited: ${text}` }] } })
+    return
+  }
   const agent = (await $.agent.list()).find((a) => a.id === agentId)
   $.ui.toast(`Context of ${agent?.name ?? agent?.description ?? 'a subagent'} edited: ${text}`)
 }
@@ -511,6 +514,10 @@ export const register: Register = (on, options) => {
     return h(Box, null) as RenderElement
   })
 
+  on('ui.render', { plugin: 'context-fork', component: 'edited' }, ($, e) => {
+    const { Box, Text } = $.ui.resolve(e)
+    return h(Box, null, h(Text, { dimColor: true, wrap: 'wrap' }, `✂ ${e.props.text}`)) as RenderElement
+  })
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
     const p = await read($, progress)
     if (!Object.keys(p.attempts).length) return next(e)

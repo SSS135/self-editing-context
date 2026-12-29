@@ -24,7 +24,7 @@
 
 ## What an edit loses
 
-- **Thinking after the first changed message.** It is bound to the exact text before it, and the API drops it without an error. The fork writes notes with decisions and results that were never said in a visible message, not its reasoning.
+- **Thinking after the first changed message.** It is bound to the exact text before it, and the API drops it without an error. The fork writes notes with the decisions and results of the stretches it removes, not its reasoning. Nothing in the prompt names results that were only thought. Adding such an instruction was tried on 2026-12-29: Claude's safeguards stopped the fork in both runs (and in one of two without it, on the same task: a result asked to be held back), so it was left out. In the other run without it the fork wrote the held-back result into a note by itself.
 - **Pictures in a changed message**, from a tool or pasted. They are saved as files and the path is left in the text. Untouched rows keep their pictures.
 - **Text Claude Code attached to a changed row** (typed messages, task reports, skill bodies). The file shows it as `attached`, so the fork can keep what matters.
 - **Tools loaded through ToolSearch** have to be searched again.
@@ -58,3 +58,9 @@ Lost thinking: four register puzzles, first half solved step by step, then the l
 2026-12-29, 18 edits in three sessions (9 main, 9 subagents), all valid on the first attempt: 116k to 371k tokens before; pause 42 to 148 s, median 64; freed 21 to 77%, median 51 (17 measured), 4 below 36%, 1 below 22%. Three forks wrote most of the context to the cache again instead of reading it.
 
 Comparison with other projects: `docs/research/`.
+
+## Screen after an edit
+
+Recorded frame by frame in the fullscreen terminal. Claude Code swaps in the edited conversation and shows it at several scroll positions within about 0.1 s; the ✂ row follows 0.2 s later and moves the text up once more; the fork's line under the prompt goes after about 1.5 s. Hiding the notes adds nothing: the jumps are the same without it.
+
+The ✂ row is a named notice (`$.session.append`, name `context-fork.edited`) drawn by the mod. `$.ui.log` is gone after 5 seconds. The row must be written after the swap (300 ms): written at once it lands ahead of the compaction boundary and is lost or misplaced.
