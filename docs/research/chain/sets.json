@@ -1,0 +1,148 @@
+{
+ "dry": {
+  "model": "claude-haiku-5-5",
+  "issues": [
+   "instance_internetarchive__openlibrary-3c48b4bb782189e0858e6c3fc7956046cf3e1cfb-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-e8084193a895d8ee81200f49093389a3887479ce-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-6e889f4a733c9f8ce9a9bd2ec6a934413adcedb9-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-111347e9583372e8ef91c82e0612ea437ae3a9c9-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-0dc5b20fa186f9714f8a838178597e69f549d026-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59"
+  ],
+  "expect": 1.5,
+  "arms": {
+   "default": {
+    "folder": "ol-dune",
+    "window": 100000
+   },
+   "context-fork": {
+    "folder": "ol-reed",
+    "window": 200000,
+    "plugin": "alder-s"
+   },
+   "rule": {
+    "folder": "ol-moss",
+    "window": 200000,
+    "plugin": "hazel-s"
+   }
+  },
+  "limit": 70
+ },
+ "chain1": {
+  "model": "claude-opus-5-6",
+  "issues": [
+   "instance_internetarchive__openlibrary-7f6b722a10f822171501d027cad60afe53337732-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-431442c92887a3aece3f8aa771dd029738a80eb1-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+   "instance_internetarchive__openlibrary-3c48b4bb782189e0858e6c3fc7956046cf3e1cfb-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-6e889f4a733c9f8ce9a9bd2ec6a934413adcedb9-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-7bf3238533070f2d24bafbb26eedf675d51941f6-v08d8e8889ec945ab821fb156c04c7d2e2810debb",
+   "instance_internetarchive__openlibrary-5c6c22f3d2edf2f1b10f5dc335e32cb6a5f40341-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+   "instance_internetarchive__openlibrary-0a90f9f0256e4f933523e9842799e39f95ae29ce-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+   "instance_internetarchive__openlibrary-0dc5b20fa186f9714f8a838178597e69f549d026-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-9c392b60e2c6fa1d68cb68084b4b4ff04d0cb35c-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-111347e9583372e8ef91c82e0612ea437ae3a9c9-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-e8084193a895d8ee81200f49093389a3887479ce-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-b67138b316b1e9c11df8a4a8391fe5cc8e75ff9f-ve8c8d62a2b60610a3c4631f5f23ed866bada9818"
+  ],
+  "expect": 6,
+  "arms": {
+   "default": {
+    "folder": "ol-maple",
+    "window": 400000
+   },
+   "context-fork": {
+    "folder": "ol-cedar",
+    "window": 400000,
+    "plugin": "alder"
+   },
+   "rule": {
+    "folder": "ol-birch",
+    "window": 400000,
+    "plugin": "hazel"
+   }
+  }
+ },
+ "dry0": {
+  "model": "claude-haiku-5-5",
+  "issues": [
+   "instance_internetarchive__openlibrary-7f6b722a10f822171501d027cad60afe53337732-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-431442c92887a3aece3f8aa771dd029738a80eb1-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+   "instance_internetarchive__openlibrary-3c48b4bb782189e0858e6c3fc7956046cf3e1cfb-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59"
+  ],
+  "expect": 1.5,
+  "arms": {
+   "default": {
+    "folder": "ol-dune",
+    "window": 100000
+   },
+   "context-fork": {
+    "folder": "ol-reed",
+    "window": 200000,
+    "plugin": "alder-s"
+   },
+   "rule": {
+    "folder": "ol-moss",
+    "window": 200000,
+    "plugin": "hazel-s"
+   }
+  }
+ },
+ "dry1": {
+  "model": "claude-haiku-5-5",
+  "issues": [
+   "instance_internetarchive__openlibrary-7f6b722a10f822171501d027cad60afe53337732-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-431442c92887a3aece3f8aa771dd029738a80eb1-v76304ecdb3a5954fcf13feb710e8c40fcf24b73c",
+   "instance_internetarchive__openlibrary-3c48b4bb782189e0858e6c3fc7956046cf3e1cfb-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59"
+  ],
+  "expect": 1.5,
+  "arms": {
+   "default": {
+    "folder": "ol-dune",
+    "window": 100000
+   },
+   "context-fork": {
+    "folder": "ol-reed",
+    "window": 200000,
+    "plugin": "alder-s"
+   },
+   "rule": {
+    "folder": "ol-moss",
+    "window": 200000,
+    "plugin": "hazel-s"
+   }
+  }
+ },
+ "fake": {
+  "model": "none",
+  "issues": [
+   "instance_internetarchive__openlibrary-3c48b4bb782189e0858e6c3fc7956046cf3e1cfb-v2d9a6c849c60ed19fd0858ce9e40b7cc8e097e59",
+   "instance_internetarchive__openlibrary-e8084193a895d8ee81200f49093389a3887479ce-ve8c8d62a2b60610a3c4631f5f23ed866bada9818",
+   "instance_internetarchive__openlibrary-6e889f4a733c9f8ce9a9bd2ec6a934413adcedb9-ve8c8d62a2b60610a3c4631f5f23ed866bada9818"
+  ],
+  "expect": 0,
+  "limit": 12,
+  "arms": {
+   "one": {
+    "folder": "ol-fern",
+    "window": 100000
+   },
+   "two": {
+    "folder": "ol-moor",
+    "window": 100000
+   }
+  }
+ },
+ "probe": {
+  "model": "claude-haiku-5-5",
+  "issues": [
+   "instance_internetarchive__openlibrary-7f6b722a10f822171501d027cad60afe53337732-ve8c8d62a2b60610a3c4631f5f23ed866bada9818"
+  ],
+  "expect": 0.1,
+  "limit": 300,
+  "arms": {
+   "one": {
+    "folder": "ol-fern",
+    "window": 400000
+   }
+  }
+ }
+}
