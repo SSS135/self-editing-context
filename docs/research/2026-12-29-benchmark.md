@@ -64,6 +64,7 @@ The size comes from the work itself. Caution: the same seeds reached 654k with t
 4. **Branch** with `--resume <id> --fork-session`; cut at the same point: `/compact`, context-fork edit, rule, none, cleared.
 5. **Same follow-up in every arm:** one further issue of that repository (hidden tests) and four short requests, each giving the chance to break three planted items. No request names the item.
 6. Scripts check commands and diffs. Only items that `none` obeys count.
+7. **Screen the items first**, as [Transparent compaction](https://arxiv.org/abs/2610.20116) (**P**) did: drop an item if a run with no history obeys it even once in three tries, if the code gives it away, or if a later message repeats it. Of 139 candidates there, 47 survived a critic and 38 the last check, so write about 40 per base to keep 12.
 
 Needed in context-fork: a way to edit at once without a terminal (`/edit-context` is terminal only, and a session without `counters.json` waits another 100k). Seeding `<session id>/context-fork/counters.json` with a line below the current size should work from the code; not tried.
 
@@ -155,6 +156,7 @@ Useful for us: in No Reset, models with a 1M window did *worse* than on fresh ru
 | [Compact-Bench](https://github.com/cai-jianfeng/compact-bench) **P** | 35 repairs; 146 recorded sessions | full history against summary; damage repeated 3 times | Wilson | 5 to 64% of repairs lost, by summarizer | Docker; own agent, not Claude Code; histories of at most 10 steps |
 | [Task continuity](https://github.com/felixwoolford/pcc-replication-package) **P** | one frozen session | 35 per arm, 15 without a cut | preregistered, Boschloo | direction kept 15 of 15 without a cut | Linux, Pi agent, local model |
 | [Compaction-friendly](https://github.com/aisa-group/compaction) **P** | PaperBench, ProgramBench, PostTrainBench | 5 strategies, 2 runs | bootstrap | no strategy beats the plain summary; 36% of process rules and 37% of exclusions dropped, 6% of features | OpenCode |
+| [CompAct-Bench](https://arxiv.org/abs/2611.25673) **P** (a different project from Compact-Bench) | 200 tasks solved in all three screening runs: BrowseComp, SWE-bench, CompanyBench | 12 models as compactors, one fixed executor resumes at the cut | not read | 56.7% still solved after the cut, best model 68.5%; coding suffers less at later cuts because progress is in the repository | no code link seen |
 | [HarnessTax](https://github.com/HarnessTax/harnesstax) **P** | SWE-bench Lite, Terminal-Bench 2.0 and 4.0 | 30 to 45 runs per threshold | paired bootstrap, Holm | never compacting: no detectable change in cost or success | Docker |
 | [JetBrains on RTK](https://blog.jetbrains.com/ai/2026/07/rtk-claude-code-token-savings/) **F** | 86 SkillsBench | 425 runs, about $320 | Wilcoxon on task medians | +7.6%; ten tasks once each had shown +35% | Harbor, Docker |
 | [Quesma on RTK](https://quesma.com/blog/does-rtk-make-ai-coding-cheaper/) **F** | Terminal-Bench 2.1 | 5 per arm, 1,740 runs, over $1,500 | paired by task | no clear change; nearly all savings from one task | Harbor, Docker |
