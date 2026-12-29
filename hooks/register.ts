@@ -137,6 +137,12 @@ function loopOf(state: State, key: string, window: number): Loop {
   return made
 }
 
+/** The size of the main conversation before its first answer in this process: Claude Code's own estimate. */
+async function estimate($: Dollar): Promise<number> {
+  const { context } = await $.session.usage({ breakdown: 'summary' })
+  return context.tokens ?? context.breakdown?.totalTokens ?? 0
+}
+
 /** Reads the counters again when /clear or /resume bound another session. A resumed one without counters counts from where it is. */
 async function follow($: Dollar, state: State): Promise<void> {
   const id = await $.session.id()
@@ -328,7 +334,12 @@ export const register: Register = (on, options) => {
   on('session.compact', async ($, e, next) => {
     if (e.agentId !== undefined && (await isOurFork($, e.agentId, jobs))) return { skip: 'the context editor is not compacted' }
     if (e.trigger === 'precompute') return { skip: 'context-fork edits the context instead' }
+    // Read before `follow` moves it: this is the threshold that brought the engine here.
+    const fired = Number(await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')) || NATIVE_FROM * 100
+    // In a terminal a resumed conversation is not there yet at `session.start`, and this comes before the first `turn.step`.
+    if (e.agentId === undefined) await follow($, state)
     const loop = loopOf(state, e.agentId ?? 'main', await windowOf($, e.agentId))
+    if (e.agentId === undefined && !loop.tokens) loop.tokens = await estimate($)
     const native = async (): Promise<Awaited<ReturnType<typeof next>>> => {
       const done = await next(e)
       if (done.messages) {
@@ -347,7 +358,6 @@ export const register: Register = (on, options) => {
       return { skip: 'no context edits in plan mode' }
     }
     const share = shareOf(loop, isPlan)
-    const fired = Number(await $.env.get('CLAUDE_AUTOCOMPACT_PCT_OVERRIDE')) || NATIVE_FROM * 100
     const isAtLimit = share >= NATIVE_FROM * 100 && fired >= NATIVE_FROM * 100
     const isNearLimit = !asked && (isAtLimit || loop.tokens >= NATIVE_FROM * loop.window)
     if (!asked) {
