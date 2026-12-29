@@ -300,7 +300,6 @@ When you stop, the file is checked and becomes the main session's conversation. 
 - Trim or summarize what is useless by now, mostly tool calls and their outputs: old output, superseded file reads, dead ends, repeated status.
 - Keep decisions and their reasons, constraints, open problems, exact paths, names and numbers still in use, and what was tried and failed.
 - Where you remove a stretch, leave its decisions and results in a note on a line of its own: {"id":"note1","role":"note","text":"..."}
-- Rules the session works under stay in full, also when they came in as tool output: AGENTS.md and similar instruction files, loaded skills, a plan in progress. Drop only what a newer version replaced.
 - Edit or delete a message the user wrote only if you are absolutely sure it is no longer relevant, or if it is a large paste. The user's rules and wishes stay in their own words. The same holds for user messages inside "attached".
 - Leave the newest messages alone.
 - Leave a message fully alone where you can: a changed message loses its images and any thinking after the first change is lost.
