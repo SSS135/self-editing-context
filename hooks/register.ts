@@ -327,6 +327,7 @@ export const register: Register = (on, options) => {
   on('turn.complete', async ($, e, next) => {
     const job = jobOf(e.agentId)
     if (job && 'usage' in e) job.usage = e.usage
+    if (job && !job.isCancelled && e.reason === 'refusal') job.failure = `Claude's safeguards stopped the fork${e.refusal.explanation ? `: ${e.refusal.explanation}` : ''}`
     if (e.agentId !== undefined && !job && loops.delete(e.agentId)) await moveThreshold($, loops)
     return next(e)
   })
@@ -448,7 +449,7 @@ export const register: Register = (on, options) => {
   on('agent.report', async ($, e, next) => {
     const job = jobOf(e.agentId)
     if (!job) return next(e)
-    if (e.status !== 'completed' && !job.checked?.ok) job.failure ??= `the fork ${e.status}: ${e.text.slice(0, 200)}`
+    if (e.status !== 'completed' && !job.checked?.ok) job.failure ??= `the fork ${e.status}${e.text ? `: ${e.text.slice(0, 200)}` : ' without a message'}`
     job.isDone = true
     return { consumed: 'context edit' }
   })
