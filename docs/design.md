@@ -42,3 +42,7 @@ Three paired runs on Opus 5.6: a log-reading session of about 107k tokens (about
 The quiz is too easy to rank the arms. It asks for facts, not for the quality of further work, and these sessions held very little thinking.
 
 An edit at 100k has to free about 36% to pay for its cache write within the next 100k of growth, about 22% within two (979 past stretches, without the fork's own cost). `log.jsonl` holds what is needed to check real edits: `tokensBefore` and the `size after` line.
+
+Subagents: a background Opus subagent at the normal 100k setting went from 118k to 36k tokens in the middle of its work, and its list of findings was complete.
+
+Lost thinking: a test with results that existed only in thinking did not finish. Claude's safeguards flagged most of its runs, also without an edit, as asking for internal reasoning, and no context edit completed in it. The four runs that only lost their thinking were all right (96 of 96 values) but worked everything out again: about 800 thinking tokens in the second half, against about 170 in the one untouched run that finished. How well the fork's notes prevent that is not measured.
