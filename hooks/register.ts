@@ -12,14 +12,11 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
+import { TOOL, isDue, messageText, stepText } from '../src/reminder'
 import { NOTE_PREFIX, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
 const PLUGIN = 'context-fork'
-const TOOL = 'mcp__context-fork__trim_context'
 const WAIT_TOOL = 'mcp__context-fork__wait_for_edit'
-/** A reminder also comes at this share of the size at which Claude Code compacts by itself, and again only after it was below the second. */
-const NEARLY_FULL = 0.85
-const NOT_NEARLY_FULL = 0.8
 /** A new size counts from the second request after an edit: Claude Code sends its tool and skill lists again with that one. */
 const REQUESTS_TO_SETTLE = 2
 const COMMAND = 'edit-context'
@@ -40,8 +37,8 @@ const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'Po
 
 const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
-/** One conversation: the main one (`main`) or a subagent's id. `base`: the size growth is counted from. `isDue`: each message of the person's brings a reminder, until an edit. */
-type Loop = { tokens: number; window: number; base: number; settling: number; isWarned: boolean; isDue: boolean; isAsked: boolean; steps: number }
+/** One conversation: the main one (`main`) or a subagent's id. `base`: the size after the last edit or at the last reminder. `isDue`: each message of the person's brings a reminder, until an edit. */
+type Loop = { tokens: number; window: number; base: number; settling: number; isDue: boolean; isAsked: boolean; steps: number }
 type Job = {
   loop: string
   doc: Doc
@@ -93,7 +90,7 @@ async function record($: Dollar, what: string, data: Record<string, unknown>): P
   await $.fs.write(path, `${before}${JSON.stringify({ time: new Date(await $.clock.now()).toISOString(), what, ...data })}\n`).catch(() => undefined)
 }
 
-type Saved = Record<string, { base: number; isWarned: boolean; isDue?: boolean; tokens?: number }>
+type Saved = Record<string, { base: number; isDue?: boolean; tokens?: number }>
 
 /** The counters, kept beside the archive so a resumed session goes on counting where it was. */
 async function loadCounters($: Dollar): Promise<Saved> {
@@ -164,13 +161,13 @@ function loopOf(state: State, key: string, window: number): Loop {
   const known = state.loops.get(key)
   if (known) return known
   const saved = state.saved[key]
-  const made: Loop = { tokens: saved?.tokens ?? 0, window, base: saved?.base ?? 0, settling: 0, isWarned: saved?.isWarned ?? false, isDue: saved?.isDue ?? false, isAsked: false, steps: 0 }
+  const made: Loop = { tokens: saved?.tokens ?? 0, window, base: saved?.base ?? 0, settling: 0, isDue: saved?.isDue ?? false, isAsked: false, steps: 0 }
   state.loops.set(key, made)
   return made
 }
 
 async function save($: Dollar, state: State, key: string, loop: Loop): Promise<void> {
-  state.saved[key] = { base: loop.base, isWarned: loop.isWarned, isDue: loop.isDue, tokens: loop.tokens }
+  state.saved[key] = { base: loop.base, isDue: loop.isDue, tokens: loop.tokens }
   await saveCounters($, state.saved)
 }
 
@@ -199,24 +196,19 @@ async function tell($: Dollar, text: string, agentId: string | undefined): Promi
   $.ui.toast(`Context of ${agent?.name ?? agent?.description ?? 'a subagent'} edited: ${text}`)
 }
 
-/** Claude does not see how full its context is, so it is told at each `every` of growth and once when Claude Code's own compaction is near. The main conversation is told again with the person's messages, and only then if its turn is over. */
-async function remind($: Dollar, state: State, key: string, loop: Loop, every: number, agentId: string | undefined, isTurnOver: boolean): Promise<void> {
+/** Claude does not see how full its context is, so it is told (src/reminder.ts says when and how). The main conversation is told again with the person's messages, and only then if its turn is over. */
+async function remind($: Dollar, state: State, key: string, loop: Loop, first: number, agentId: string | undefined, isTurnOver: boolean): Promise<void> {
   if (loop.isAsked || loop.settling || (await engineMode($)) === 'plan') return
-  const share = loop.tokens / loop.window
+  // Shrunk without an edit, by a rewind for example.
+  if (loop.tokens < 0.9 * loop.base) loop.base = loop.tokens
+  if (!isDue(loop, loop.base, first)) return
   const grown = loop.tokens - loop.base
-  let text: string | undefined
-  if (share < NOT_NEARLY_FULL) loop.isWarned = false
-  if (share >= NEARLY_FULL && !loop.isWarned) {
-    loop.isWarned = true
-    text = `Your context holds ${thousands(loop.tokens)} tokens, ${Math.round(100 * share)}% of what fits; at about 100% Claude Code replaces it with a summary. Consider calling ${TOOL} before that.`
-  } else if (share < NEARLY_FULL && grown >= every) text = `Your context holds ${thousands(loop.tokens)} tokens, ${thousands(grown)} more than at the last edit or reminder. If much of it is no longer needed, call ${TOOL} at the next point where a piece of work is finished.`
-  if (!text) return
   loop.base = loop.tokens
   loop.isDue = agentId === undefined
   await save($, state, key, loop)
   if (loop.isDue && isTurnOver) return
-  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text }] }, ...(agentId === undefined ? {} : { agentId }) })
-  await record($, 'reminded', { loop: key, tokens: loop.tokens, grown })
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: stepText(loop) }] }, ...(agentId === undefined ? {} : { agentId }) })
+  await record($, 'reminded', { loop: key, tokens: loop.tokens, window: loop.window, grown })
 }
 
 async function runFork($: Dollar, job: Job, name: string, attempts: number, abandoned: Set<string>): Promise<void> {
@@ -305,7 +297,7 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
 }
 
 export const register: Register = (on, options) => {
-  const every = Math.max(1000, Number(options.every) || 100_000)
+  const first = Math.min(100, Math.max(1, Number(options.first) || 60)) / 100
   const attempts = Math.max(1, Math.floor(Number(options.attempts) || 10))
   const loops: State['loops'] = new Map()
   const jobs = new Set<Job>()
@@ -370,7 +362,7 @@ export const register: Register = (on, options) => {
     const tokens = Math.max(loop.tokens, loop.base)
     // Stays due until an edit: this message may still belong to the work before it, and the next one not.
     await record($, 'reminded', { loop: 'main', tokens, with: 'message' })
-    return next({ ...e, context: [...(e.context ?? []), `Note from the ${PLUGIN} plugin, not from the user: your context holds ${thousands(tokens)} tokens from the work before this message. If the message starts something that does not need the details of that work, call ${TOOL} first, before you begin.`] })
+    return next({ ...e, context: [...(e.context ?? []), messageText({ tokens, window: loop.window }, PLUGIN)] })
   }).catch(($, e, next) => next(e))
 
   on('turn.step', async function* ($, e, next) {
@@ -404,12 +396,11 @@ export const register: Register = (on, options) => {
     loop.steps++
     if (loop.settling && !--loop.settling) {
       loop.base = loop.tokens
-      loop.isWarned = false
       loop.isDue = false
       await save($, state, key, loop)
       await record($, 'size after', { loop: key, tokens: loop.tokens })
     }
-    await remind($, state, key, loop, every, e.agentId, !result.toolUses.length).catch(() => undefined)
+    await remind($, state, key, loop, first, e.agentId, !result.toolUses.length).catch(() => undefined)
     // The next message may come in a new process (a resumed session, /reload-plugins); its reminder states this size.
     if (loop.isDue) await save($, state, key, loop)
     return result

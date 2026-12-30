@@ -14,15 +14,16 @@
 | The fork's tools are refused at call time, not removed | Another tool list would miss the cache |
 | Edit and Write only on the working file. The shell is not restricted beyond the session's permission rules | A script is by far the fastest way to edit the file |
 | Messages are protected by the prompt only | Owner decision |
+| The fork rates everything by usefulness and size, 1 to 10, in its head: useless goes, small stays, medium of little use and large are rewritten | Owner's rule, 2026-12-30. Of 84 messages the person typed, 82 stayed whole against 49 with the instructions of 0.2. See "Instructions" |
 | The check covers structure: JSON, known ids, order, roles, call and result pairs, no empty text, smaller than before | Whether a cut was right cannot be checked by a rule |
 | No size target; the fork may replace everything up to the current work by one short account | Told to leave messages alone and to write a note per removed stretch, it left about 79% of what earlier edits had kept, and notes piled up. See "Instructions" |
 | The wait is split into short calls of a hidden tool | A hook has a few seconds of its own time; a call in flight does not count, a sleep does |
 | A response with several calls goes back as one row once any row of it was changed | A changed row no longer belongs to its old response; Claude Code then replaced the result of the call by "Tool result missing due to internal error" |
 | Claude decides when, there is no edit by growth | Owner decision, 2026-12-29. The automatic edit at every 100k (version 0.1) cost 25% more than plain Claude Code in the first benchmark chain and cut in the middle of work |
-| Reminders like Freehand's: every 100k of growth, once at 85%, mildly worded | Owner decision. Claude does not see its context size |
+| Two reminders, at 60% and at 85% or 32k left (the later one); the first mildly worded, the second clear | Owner decision, 2026-12-30. Claude does not see its context size. Steps of 100k said nothing in a small window: at a 100k limit there was one reminder, 12k before the summary. The cost: at 400k the first one comes at 228k, not at 100k |
 | After a reminder every message of the person's that starts a turn brings it again, until an edit | A job ends with Claude's answer, so there is no step left for the call; in chain 2 none of 5 reminders inside a job was followed. With the message 4 of 4 new jobs began with an edit, 0 of 3 follow-ups (Opus 5.6, 50k). Sent once, a short follow-up would use it up |
 | A full context gets Claude Code's own summary | Owner decision |
-| Growth counts from the second request after an edit | Claude Code sends its tool, agent and skill lists again with that one (17k to 27k tokens) |
+| The size after an edit is taken from the second request | Claude Code sends its tool, agent and skill lists again with that one (17k to 27k tokens) |
 | Two variables lower the threshold | Seen 2026-12-29 in a session whose window came from a Claude Code experiment (`autocompactSource: experiment`): the percent was ignored, 30 set against a threshold of 367k. The window variable alone starts an edit in a normal session; in such an experiment it is untested |
 | The tool is called `trim_context`, not `edit_context` | Version 0.1 hid a helper under that name. Claude Code keeps a withheld name for the session, also after an edit or a restart, so the tool never reached sessions that had run 0.1 |
 | At load the threshold is reset to what the settings' `env` holds | The process's value outlives a reload in the middle of an edit, and version 0.1 left its own behind: after an upgrade by `/reload-plugins` Claude Code then summarized at 6% (twice in 3 reads; none with the reset) |
@@ -67,6 +68,17 @@ Lost thinking: four register puzzles, first half solved step by step, then the l
 | D, 343k | 57% | 17% |
 
 All eight files were valid. The user's messages stayed in their own words, in place or quoted in the account. Of the names and numbers the sessions used later, 17, 16, 38 and 29 were gone with the old instructions and 23, 28, 56 and 55 with the shorter ones, out of 805 to 1,660; most are code words, some are paths Claude would have to look up again. One run per context: no measure of spread.
+
+Correction, 2026-12-30: "the user's messages stayed in their own words" does not hold for the shorter instructions. Counted by script (a message is whole if every sentence of it is somewhere in the edited file), with the rules tried after it on the same contexts, one run each:
+
+| | Text left A, B, C, D | Typed messages whole, of 84 | Gone |
+|---|---|---|---|
+| Shorter (0.2) | 15, 26, 7, 17% | 49 | 25 |
+| Relevance, then a ranked list | 12, 16, 8, 17% | 60 | 15 |
+| Useful or not, small or large | 27, 24, 11, 17% | 69 | 7 |
+| Rated 1 to 10 by both (0.3) | 25, 27, 23, 23% | 82 | 1, a program's line |
+
+The count overstates losses: the nine messages the ranked list dropped in A were answered questions, and their outcome was noted. With one line reworded, the same context kept 11 of 12: runs differ. Cost ($1.7 to 2.1 each) and time (77 to 131 s) did not change, no ratings were written out, all files were valid.
 
 ## Version 0.1
 

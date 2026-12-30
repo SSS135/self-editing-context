@@ -14,20 +14,20 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 ## In a session
 
 - Claude calls `trim_context` when a piece of work is finished and the next one does not need its details. The edit runs before its next step.
-- Claude is reminded at each 100k tokens of growth since the last edit or reminder, and once at 85% of the size where Claude Code compacts by itself. Subagents too. In the main conversation each later message you send that starts a turn brings the reminder again, until an edit: Claude then knows whether the new work still needs the old. It may ignore a reminder. Reminders are not shown, only logged.
+- Claude is reminded twice: at 60% of the size where Claude Code compacts by itself, and at 85% or with 32k tokens left, whichever is later. After an edit the sizes above the new one count again. Subagents too. In the main conversation each later message you send that starts a turn brings the reminder again, until an edit: Claude then knows whether the new work still needs the old. It may ignore a reminder. Reminders are not shown, only logged.
 - `/edit-context` (terminal only) starts an edit by hand. The transcript shows it as `/compact by editing (context-fork)`.
 - `/compact` and the automatic compaction of a full context are Claude Code's own.
 - The spinner of the conversation being edited, main or subagent, reads "Editing context", with the attempt number from the second one on. After an edit a dim row marked ✂ stays in the conversation: tokens before, share of the text cut, and what the fork cut in its own words; the model never reads it. For a subagent, and for an edit that failed or changed nothing, it is a toast.
 - Esc cancels the edit and the turn. The context stays as it was.
 - No reminders and no edits in plan mode.
 - The fork's notes are hidden in the conversation view; ctrl+o shows them.
-- A resumed session goes on counting; one without a counter counts from its size at the resume.
+- A resumed session keeps its reminders; one without a counter starts from its size at the resume.
 - In default mode the fork's scripts ask for permission like any other command, marked "from the context-fork plugin". Auto mode decides without a question; without a terminal (`claude -p`) in default mode they are refused.
 - After an edit the screen can keep showing "Waiting for 1 background agent to finish" and "1 agent". The fork has ended; new prompts work.
 
 ## Options
 
-`every` (100000): growth in tokens between reminders. `attempts` (10): how often the fork may hand in the file before the edit is reported as failed.
+`first` (60): how full the context is at the first reminder, in percent. `attempts` (10): how often the fork may hand in the file before the edit is reported as failed.
 
 `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` count only from `env` in the settings: the mod resets the process's own values when it loads.
 
@@ -37,7 +37,7 @@ Beside the session's transcript, in `<session id>/context-fork/`:
 
 - `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and pictures from tool results and pasted ones. A line in the edited conversation gives Claude the path of the original.
 - `log.jsonl`: `reminded`, `edited` (size, attempts, seconds, fork usage), `size after`, `left unchanged`, `failed`. `edit did not start` marks a call of the tool that Claude Code did not follow with a compaction.
-- `counters.json`: the size growth is counted from, and the current one.
+- `counters.json`: the size after the last edit or at the last reminder, whether a reminder is due, and the current size.
 
 The working copy is in `%TEMP%\context-fork\`. Nothing is cleaned up.
 

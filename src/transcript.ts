@@ -336,8 +336,15 @@ ${path}
 
 It is a JSON array, one message per line. You already have the conversation in context, so do not read the whole file; go straight to the messages to change. The system prompt, tool definitions, skill lists and project instructions are not in it and stay as they are. An untouched copy is at ${original}
 
-When you stop, the file is checked and becomes the main session's conversation. Make it what that session needs to go on well, and no more: remove, shorten, merge or reorganize anything. Where it is clearer, replace everything up to the current work, notes of earlier edits included, by one short account of where things stand.
-- Keep what the user asked for, key findings, decisions with their reasons, and unfinished work, with the exact paths, names and numbers still needed.
+When you stop, the file is checked and becomes the main session's conversation. Rate everything in it from 1 to 10 for how useful it still is, for the open work and for what the user is likely to ask next, and from 1 to 10 for its size. Do this in your head: no tool calls, scripts or lists for the ratings. Then decide by both:
+- Useless, of any size: drop it. That goes for finished, outdated and superseded things once their outcome is noted.
+- Small and of any use: keep it.
+- Medium: keep it if it is useful, rewrite it shorter if it is of little use.
+- Large: rewrite it down to the part that is useful, with the exact paths, names and numbers still needed.
+
+Most useful are the user's messages, each with what of yours it answered (a "do it" says nothing without the proposal behind it), then decisions with their reasons, findings and unfinished work. Least useful are old tool calls and their output. You may merge and reorganize: a long stretch of old work, notes of earlier edits included, can become one short account of where things stand.
+
+Rules:
 - Your own words go into notes, each on a line of its own: {"id":"note1","role":"note","text":"..."}
 - Edit or delete a message the user wrote only if you are absolutely sure it is no longer relevant, or if it is a large paste. The user's rules and wishes stay in their own words. The same holds for user messages inside "attached".
 - Leave the newest messages alone. If nothing is useless, leave the file as it is.
