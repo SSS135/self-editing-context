@@ -59,8 +59,6 @@ type State = {
   loops: Map<string, Loop>
   saved: Saved
   session: string
-  /** The session whose first step was seen. */
-  looked: string
   /** The user's own threshold, while an edit has lowered it. */
   threshold?: Threshold
 }
@@ -171,19 +169,15 @@ async function save($: Dollar, state: State, key: string, loop: Loop): Promise<v
   await saveCounters($, state.saved)
 }
 
-/** Reads the counters again when /clear or /resume bound another session. A resumed one without counters counts from where it is. */
+/** Reads the counters again when /clear or /resume bound another session. */
 async function follow($: Dollar, state: State): Promise<void> {
   const id = await $.session.id()
-  if (id !== state.session) {
-    state.session = id
-    state.saved = await loadCounters($)
-    state.loops.clear()
-    await moveThreshold($, state)
-  }
-  if (state.looked === id) return
-  const main = loopOf(state, 'main', await windowOf($, undefined))
-  const messages = await $.session.messages()
-  if (!state.saved.main && Array.isArray(messages) && messages.some((m) => m.role === 'assistant')) main.settling = 1
+  if (id === state.session) return
+  state.session = id
+  state.saved = await loadCounters($)
+  state.loops.clear()
+  await moveThreshold($, state)
+  loopOf(state, 'main', await windowOf($, undefined))
 }
 
 /** Tells the person what was cut: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
@@ -303,7 +297,7 @@ export const register: Register = (on, options) => {
   const jobs = new Set<Job>()
   /** Forks of cancelled edits, until they are stopped. */
   const abandoned = new Set<string>()
-  const state: State = { loops, saved: {}, session: '', looked: '' }
+  const state: State = { loops, saved: {}, session: '' }
   /** An edit the person asked for with the command, and what came of it. */
   let request: { said: string } | undefined
 
@@ -367,10 +361,7 @@ export const register: Register = (on, options) => {
 
   on('turn.step', async function* ($, e, next) {
     const key = e.agentId ?? 'main'
-    if (e.agentId === undefined) {
-      await follow($, state)
-      state.looked = state.session
-    }
+    if (e.agentId === undefined) await follow($, state)
     const asked = loops.get(key)
     if (asked?.isAsked) {
       // The engine compacts before a request, so this one began without the edit.

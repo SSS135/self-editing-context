@@ -5,17 +5,16 @@ export const TOOL = 'mcp__context-fork__trim_context'
 /** `window`: the size at which Claude Code compacts by itself. */
 export type Fill = { tokens: number; window: number }
 
-/** The second reminder: at this share of `window` or with this many tokens left, whichever is later. */
-const NEARLY_FULL = 0.85
+/** The second reminder comes while this many tokens are left, never fewer. */
 const TOKENS_LEFT = 32_000
 
 const thousands = (n: number) => `${Math.round(n / 1000)}k`
-const nearlyFull = (window: number) => Math.max(NEARLY_FULL * window, window - TOKENS_LEFT)
-export const isNearlyFull = (f: Fill) => f.tokens >= nearlyFull(f.window)
+export const isNearlyFull = (f: Fill) => f.tokens >= f.window - TOKENS_LEFT
 
-/** Whether one of the two sizes was passed since `base`, the size after the last edit or at the last reminder. `first`: the share of `window` for the first one. */
+/** Whether one of the two sizes was passed since `base`, the size after the last edit or at the last reminder. `first`: the share of `window` for the first one; in a small window the second would come before it and stands alone. */
 export function isDue(f: Fill, base: number, first: number): boolean {
-  return [first * f.window, nearlyFull(f.window)].some((at) => at > base && at <= f.tokens)
+  const second = f.window - TOKENS_LEFT
+  return [Math.min(first * f.window, second), second].some((at) => at > base && at <= f.tokens)
 }
 
 const fill = (f: Fill) => `Your context holds ${thousands(f.tokens)} tokens, ${Math.round((100 * f.tokens) / f.window)}% of what fits`
