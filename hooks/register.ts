@@ -534,7 +534,8 @@ export const register: Register = (on, options) => {
     if (loop.settling) return { deny: 'This conversation was summarized or edited just now, so there is nothing to clear. Go on with the work.' }
     loop.isAsked = true
     await moveThreshold($, state)
-    return { result: 'The edit runs before your next step. If nothing was edited, a note says so.' }
+    // A call needs some result; the tool's description says the rest, and `tellClaude` reports a failed edit.
+    return { result: 'Requested.' }
   })
 
   on('tool.call', { tool: WAIT_TOOL }, async ($, e, next) => {
@@ -591,6 +592,13 @@ export const register: Register = (on, options) => {
   // Notes are for Claude: hidden from the conversation view, shown in the full transcript (ctrl+o).
   on('ui.render', { component: 'UserMessage' }, ($, e, next) => {
     if (e.props.isExpanded || !e.props.text.trimStart().startsWith(NOTE_PREFIX)) return next(e)
+    const { Box } = $.ui.resolve(e)
+    return h(Box, null) as RenderElement
+  })
+
+  // The answer to an accepted call says nothing the person needs. A refusal stays visible.
+  on('ui.render', { component: 'ToolResult' }, ($, e, next) => {
+    if (e.props.tool !== TOOL || e.props.isErrored || e.props.isExpanded) return next(e)
     const { Box } = $.ui.resolve(e)
     return h(Box, null) as RenderElement
   })
