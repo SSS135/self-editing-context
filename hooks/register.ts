@@ -93,7 +93,7 @@ async function record($: Dollar, what: string, data: Record<string, unknown>): P
   await $.fs.write(path, `${before}${JSON.stringify({ time: new Date(await $.clock.now()).toISOString(), what, ...data })}\n`).catch(() => undefined)
 }
 
-type Saved = Record<string, { base: number; isWarned: boolean; isDue?: boolean }>
+type Saved = Record<string, { base: number; isWarned: boolean; isDue?: boolean; tokens?: number }>
 
 /** The counters, kept beside the archive so a resumed session goes on counting where it was. */
 async function loadCounters($: Dollar): Promise<Saved> {
@@ -164,13 +164,13 @@ function loopOf(state: State, key: string, window: number): Loop {
   const known = state.loops.get(key)
   if (known) return known
   const saved = state.saved[key]
-  const made: Loop = { tokens: 0, window, base: saved?.base ?? 0, settling: 0, isWarned: saved?.isWarned ?? false, isDue: saved?.isDue ?? false, isAsked: false, steps: 0 }
+  const made: Loop = { tokens: saved?.tokens ?? 0, window, base: saved?.base ?? 0, settling: 0, isWarned: saved?.isWarned ?? false, isDue: saved?.isDue ?? false, isAsked: false, steps: 0 }
   state.loops.set(key, made)
   return made
 }
 
 async function save($: Dollar, state: State, key: string, loop: Loop): Promise<void> {
-  state.saved[key] = { base: loop.base, isWarned: loop.isWarned, isDue: loop.isDue }
+  state.saved[key] = { base: loop.base, isWarned: loop.isWarned, isDue: loop.isDue, tokens: loop.tokens }
   await saveCounters($, state.saved)
 }
 
@@ -410,6 +410,8 @@ export const register: Register = (on, options) => {
       await record($, 'size after', { loop: key, tokens: loop.tokens })
     }
     await remind($, state, key, loop, every, e.agentId, !result.toolUses.length).catch(() => undefined)
+    // The next message may come in a new process (a resumed session, /reload-plugins); its reminder states this size.
+    if (loop.isDue) await save($, state, key, loop)
     return result
   })
 

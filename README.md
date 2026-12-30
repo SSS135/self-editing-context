@@ -37,7 +37,7 @@ Beside the session's transcript, in `<session id>/context-fork/`:
 
 - `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and pictures from tool results and pasted ones. A line in the edited conversation gives Claude the path of the original.
 - `log.jsonl`: `reminded`, `edited` (size, attempts, seconds, fork usage), `size after`, `left unchanged`, `failed`. `edit did not start` marks a call of the tool that Claude Code did not follow with a compaction.
-- `counters.json`: the size growth is counted from.
+- `counters.json`: the size growth is counted from, and the current one.
 
 The working copy is in `%TEMP%\context-fork\`. Nothing is cleaned up.
 
