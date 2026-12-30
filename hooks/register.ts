@@ -26,6 +26,11 @@ const MARK = 'by editing (context-fork)'
 const RESERVED = 33_000
 /** From this share of the window on, Claude Code's own compaction runs even while another conversation's edit has lowered the threshold. */
 const OWN_FROM = 0.95
+/** An edit made because the context was full must leave less than this share of the window, else Claude Code summarizes after all. */
+const FULL_AFTER_EDIT = 0.75
+/** Tokens no edit removes: system prompt, tools, and the lists Claude Code sends again (`RESENT`). Where Claude Code does not state the size of the messages, a subagent's first request stands in, else `FIXED`: with that the estimate fits 89 logged edits at the median and is 10% to 24% off at the edges. */
+const FIXED = 40_000
+const RESENT = 10_000
 /** What brings the engine to compact at once. Where one of its experiments sets the window it ignores the percent, so the window goes down too. */
 const LOWERED = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '1', CLAUDE_CODE_AUTO_COMPACT_WINDOW: '100000' }
 /** Where a message of the person's own comes from: the terminal, Remote Control, `claude -p`. */
@@ -37,8 +42,8 @@ const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'Po
 
 const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
-/** One conversation: the main one (`main`) or a subagent's id. `base`: the size after the last edit or at the last reminder. `isDue`: each message of the person's brings a reminder, until an edit. */
-type Loop = { tokens: number; window: number; base: number; settling: number; isDue: boolean; isAsked: boolean; steps: number }
+/** One conversation: the main one (`main`) or a subagent's id. `first`: the size at the first request seen, for a subagent its start. `base`: the size after the last edit or at the last reminder. `isDue`: each message of the person's brings a reminder, until an edit. */
+type Loop = { tokens: number; window: number; first?: number; base: number; settling: number; isDue: boolean; isAsked: boolean; steps: number }
 type Job = {
   loop: string
   doc: Doc
@@ -63,7 +68,8 @@ type State = {
   threshold?: Threshold
 }
 type Threshold = Record<keyof typeof LOWERED, string | undefined>
-type Outcome = { rows?: SessionMessage[]; why: string; isError: boolean }
+/** `left`: about how many tokens the edited context will have. */
+type Outcome = { rows?: SessionMessage[]; left?: number; why: string; isError: boolean }
 type Dollar = EngineInterface
 
 const slash = (p: string): string => p.replace(/\\/g, '/')
@@ -284,10 +290,15 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
     return { why: `the fork left it as it was: ${job.said ?? ''}`, isError: false }
   }
   await $.fs.write(`${archive}/edited.json`, serialize(checked.entries))
-  await record($, 'edited', { ...facts, said: job.said })
   const share = Math.round(100 * (1 - facts.charactersAfter! / facts.charactersBefore))
   const line = `it had ${thousands(facts.tokensBefore)} tokens, ${share}% of the conversation text was cut in ${facts.seconds} s${job.attempt === 1 ? '' : ` and ${job.attempt} attempts`}. ${job.said?.replace(/\s+/g, ' ') ?? ''}`.trim()
-  return { rows: build(checked.entries, doc, job.original), why: line, isError: false }
+  const { breakdown } = agentId === undefined ? (await $.session.usage({ breakdown: 'summary' })).context : { breakdown: undefined }
+  const messages = breakdown?.categories.find((c) => c.id === 'messages')?.tokens
+  // Both sizes from the last request; `tokensBefore` already holds the results that came after it.
+  const fixed = (messages ? Math.max(0, loop.tokens - messages) : (loop.first ?? FIXED)) + RESENT
+  const left = Math.min(facts.tokensBefore, Math.round(fixed + Math.max(0, facts.tokensBefore - fixed) * (facts.charactersAfter! / facts.charactersBefore)))
+  await record($, 'edited', { ...facts, messages, left, said: job.said })
+  return { rows: build(checked.entries, doc, job.original), left, why: line, isError: false }
 }
 
 export const register: Register = (on, options) => {
@@ -385,6 +396,7 @@ export const register: Register = (on, options) => {
     loop.window = window
     loop.tokens = sent + u.output_tokens
     loop.steps++
+    if (e.agentId !== undefined) loop.first ??= loop.tokens
     if (loop.settling && !--loop.settling) {
       loop.base = loop.tokens
       loop.isDue = false
@@ -413,16 +425,22 @@ export const register: Register = (on, options) => {
     const byPerson = e.trigger === 'manual' && e.agentId === undefined && e.instructions === MARK ? (request ?? { said: '' }) : undefined
     if (!byPerson && e.instructions?.startsWith(MARK)) return { skip: `this was the leftover of /${COMMAND}; run that again, or /compact for a summary` }
     const byClaude = e.trigger === 'auto' && loop.isAsked
-    if (!byPerson && !byClaude) {
-      // Another conversation waits for its edit, and the lowered threshold brought this one here too.
-      if (state.threshold && e.trigger !== 'manual' && loop.tokens < OWN_FROM * loop.window) return { skip: 'another context is being edited' }
+    const summarize = async () => {
       const done = await next(e)
       if (done.messages) loop.settling = REQUESTS_TO_SETTLE
       return done
     }
+    const isPlan = (await engineMode($)) === 'plan'
+    // Another conversation waits for its edit, and the lowered threshold brought this one here too.
+    if (!byPerson && !byClaude && state.threshold && e.trigger !== 'manual' && loop.tokens < OWN_FROM * loop.window) return { skip: 'another context is being edited' }
+    // The full context is edited in place of the summary; right after an edit or a summary that would not help.
+    const byEngine = e.trigger === 'auto' && !byClaude && !loop.settling && !isPlan
+    // Computed ahead for a summary that an edit will replace.
+    if (e.trigger === 'precompute' && !isPlan) return { skip: 'the context is edited when it is full' }
+    if (!byPerson && !byClaude && !byEngine) return summarize()
     loop.isAsked = false
     await moveThreshold($, state)
-    if ((await engineMode($)) === 'plan') {
+    if (isPlan) {
       if (byPerson) byPerson.said = 'Context unchanged: no edits in plan mode'
       return { skip: 'no context edits in plan mode' }
     }
@@ -437,6 +455,10 @@ export const register: Register = (on, options) => {
       await update($, progress, (p) => ({ ...p, attempts: Object.fromEntries(Object.entries(p.attempts).filter(([k]) => k !== key)) }))
     }
     if (next.signal.aborted) outcome = { why: CANCELLED, isError: false }
+    if (byEngine && outcome.rows && outcome.left! >= FULL_AFTER_EDIT * loop.window) {
+      await record($, 'freed too little', { loop: key, left: outcome.left, window: loop.window })
+      outcome = { why: `the edit would have left about ${thousands(outcome.left!)} tokens, so Claude Code summarizes`, isError: false }
+    }
     if (outcome.rows) {
       loop.settling = REQUESTS_TO_SETTLE
       if (byPerson) byPerson.said = 'Context edited'
@@ -448,7 +470,7 @@ export const register: Register = (on, options) => {
     if (byPerson) byPerson.said = said
     else $.ui.toast(said)
     // Claude Code's own compaction must still happen where it was due anyway.
-    return byClaude && loop.tokens >= OWN_FROM * loop.window ? next(e) : { skip: outcome.why }
+    return byEngine || (byClaude && loop.tokens >= OWN_FROM * loop.window) ? summarize() : { skip: outcome.why }
   }).catch(($, e, next) => {
     const loop = loops.get(e.agentId ?? 'main')
     if (loop) loop.isAsked = false

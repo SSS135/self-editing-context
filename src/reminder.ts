@@ -18,7 +18,7 @@ export function isDue(f: Fill, base: number, first: number): boolean {
 }
 
 const fill = (f: Fill) => `Your context holds ${thousands(f.tokens)} tokens, ${Math.round((100 * f.tokens) / f.window)}% of what fits`
-const room = (f: Fill) => `after about ${thousands(Math.max(1000, f.window - f.tokens))} more Claude Code replaces it with a summary`
+const room = (f: Fill) => `after about ${thousands(Math.max(1000, f.window - f.tokens))} more it is cut automatically, wherever you are in the work`
 
 /** Between two steps of a turn. Clearer once the context is nearly full. */
 export function stepText(f: Fill): string {
