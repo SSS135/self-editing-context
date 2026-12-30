@@ -121,6 +121,11 @@ async function isOurFork($: Dollar, agentId: string, jobs: ReadonlySet<Job>): Pr
   return (await $.agent.list()).some((a) => a.id === agentId && a.spawnedBy === PLUGIN)
 }
 
+/** Claude Code starts no fork inside a workflow's agent, so nothing can edit it: the mod stays out of it, and a full context gets Claude Code's summary. The list names every agent but those. */
+async function canEdit($: Dollar, agentId: string | undefined): Promise<boolean> {
+  return agentId === undefined || (await $.agent.list()).some((a) => a.id === agentId)
+}
+
 async function engineMode($: Dollar): Promise<unknown> {
   return ((await $.state.get({ plugin: 'engine', key: 'mode' })) as { value?: unknown } | undefined)?.value
 }
@@ -191,27 +196,23 @@ async function follow($: Dollar, state: State): Promise<void> {
   loopOf(state, 'main', await windowOf($, undefined))
 }
 
-/** Tells the person what was cut, or why nothing was: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
-async function tell($: Dollar, text: string, agentId: string | undefined): Promise<void> {
-  if (agentId === undefined) {
-    await $.session.append({ message: { type: 'system', name: 'self-editing-context.edited', content: [{ type: 'text', text }] } })
-    return
-  }
-  const agent = (await $.agent.list()).find((a) => a.id === agentId)
-  $.ui.toast(`${agent?.name ?? agent?.description ?? 'A subagent'}: ${text}`)
+/** Tells the person what was cut, or why nothing was: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds). */
+async function tell($: Dollar, text: string): Promise<void> {
+  await $.session.append({ message: { type: 'system', name: 'self-editing-context.edited', content: [{ type: 'text', text }] } })
 }
 
-/** `tell` with the conversation's next request, or after a while if none comes: sooner, the row would land between the rows Claude Code is still storing. */
+/** `tell` with the conversation's next request, or after a while if none comes: sooner, the row would land between the rows Claude Code is still storing. A subagent's edits are only logged: many can run at once, and nothing about them needs the person. */
 function tellLater($: Dollar, loop: Loop, text: string, agentId: string | undefined): void {
+  if (agentId !== undefined) return
   loop.notice = text
-  $.session.waitUntil(new Promise<void>((resolve) => void $.clock.after(NOTICE_MS, () => void tellNow($, loop, agentId).then(resolve, () => resolve()))), { label: 'context edit notice' })
+  $.session.waitUntil(new Promise<void>((resolve) => void $.clock.after(NOTICE_MS, () => void tellNow($, loop).then(resolve, () => resolve()))), { label: 'context edit notice' })
 }
 
-async function tellNow($: Dollar, loop: Loop, agentId: string | undefined): Promise<void> {
+async function tellNow($: Dollar, loop: Loop): Promise<void> {
   const text = loop.notice
   if (text === undefined) return
   loop.notice = undefined
-  await tell($, text, agentId)
+  await tell($, text)
 }
 
 /** Claude was told that the edit runs, so it is told when nothing was edited. Goes out with its next request. */
@@ -378,7 +379,7 @@ export const register: Register = (on, options) => {
     return started
   })
 
-  on('tool.offer', ($, e, next) => (e.tool === WAIT_TOOL ? { isOffered: false } : next(e)))
+  on('tool.offer', async ($, e, next) => (e.tool === WAIT_TOOL || (e.tool === TOOL && !(await canEdit($, e.agentId))) ? { isOffered: false } : next(e)))
 
   on('command.run', { command: COMMAND }, async ($) => {
     if (request) return { text: 'An edit is already running.', isTextDisplayOnly: true }
@@ -436,7 +437,7 @@ export const register: Register = (on, options) => {
       tellLater($, asked, `Context edit failed, context unchanged: ${why}`, e.agentId)
       await tellClaude($, why, false, e.agentId)
     }
-    if (asked) await tellNow($, asked, e.agentId).catch(() => undefined)
+    if (asked) await tellNow($, asked).catch(() => undefined)
     const result = yield* next(e)
     const u = result.usage
     if (!u) return result
@@ -459,7 +460,7 @@ export const register: Register = (on, options) => {
       await save($, state, key, loop)
       await record($, 'size after', { loop: key, tokens: loop.tokens })
     }
-    await remind($, state, key, loop, e.agentId, !result.toolUses.length).catch(() => undefined)
+    if (await canEdit($, e.agentId)) await remind($, state, key, loop, e.agentId, !result.toolUses.length).catch(() => undefined)
     // The next message may come in a new process (a resumed session, /reload-plugins); its reminder states this size.
     if (loop.isDue) await save($, state, key, loop)
     return result
@@ -490,9 +491,10 @@ export const register: Register = (on, options) => {
     // Another conversation waits for its edit, and the lowered threshold brought this one here too.
     if (!byPerson && !byClaude && state.threshold && e.trigger !== 'manual' && loop.tokens < OWN_FROM * loop.window) return { skip: 'another context is being edited' }
     // The full context is edited in place of the summary; right after an edit or a summary that would not help.
-    const byEngine = e.trigger === 'auto' && !byClaude && !loop.settling && !isPlan
+    const isOff = isPlan || !(await canEdit($, e.agentId))
+    const byEngine = e.trigger === 'auto' && !byClaude && !loop.settling && !isOff
     // Computed ahead for a summary that an edit will replace.
-    if (e.trigger === 'precompute' && !isPlan) return { skip: 'the context is edited when it is full' }
+    if (e.trigger === 'precompute' && !isOff) return { skip: 'the context is edited when it is full' }
     if (!byPerson && !byClaude && !byEngine) return summarize()
     loop.isAsked = false
     loop.isBlocked = false
@@ -528,7 +530,7 @@ export const register: Register = (on, options) => {
     const said = `${outcome.isError ? 'Context edit failed' : 'No context edit'}, ${isSummarized ? 'Claude Code summarizes instead' : 'context unchanged'}: ${outcome.why}${loop.isBlocked ? '. It starts again with your next message' : ''}`
     if (byPerson) byPerson.said = said
     if (next.signal.aborted) {
-      if (!byPerson) $.ui.toast(said)
+      if (!byPerson && e.agentId === undefined) $.ui.toast(said)
       return { skip: outcome.why }
     }
     if (isSummarized) {
@@ -548,6 +550,7 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: TOOL }, async ($, e, next) => {
     if (e.agentId !== undefined && (await isOurFork($, e.agentId, jobs))) return { deny: 'You are the context editor. Edit the transcript file, then stop.' }
+    if (!(await canEdit($, e.agentId))) return { deny: "The context of a workflow's agent cannot be edited." }
     const loop = loops.get(e.agentId ?? 'main')
     if (!loop) return { deny: 'The size of this conversation is not known yet.' }
     if ((await engineMode($)) === 'plan') return { deny: 'No context edits in plan mode.' }
