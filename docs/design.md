@@ -119,6 +119,6 @@ Comparison with other projects: `docs/research/`.
 
 ## Screen after an edit
 
-Recorded frame by frame in the fullscreen terminal. Claude Code swaps in the edited conversation and shows it at several scroll positions within about 0.1 s; the ✂ row follows 0.2 s later and moves the text up once more; the fork's line under the prompt goes after about 1.5 s. Hiding the notes adds nothing: the jumps are the same without it.
+Recorded frame by frame in the fullscreen terminal. Claude Code swaps in the edited conversation and shows it at several scroll positions within about 0.1 s; the ✂ row follows with the next request and moves the text up once more; the fork's line under the prompt goes after about 1.5 s. Hiding the notes adds nothing: the jumps are the same without it.
 
-The ✂ row is a named notice (`$.session.append`, name `context-fork.edited`) drawn by the mod. `$.ui.log` is gone after 5 seconds. The row must be written after the swap (300 ms): written at once it lands ahead of the compaction boundary and is lost or misplaced.
+The ✂ row is a named notice (`$.session.append`, name `context-fork.edited`) drawn by the mod. `$.ui.log` is gone after 5 seconds. It is written with the next request, 3 s after the swap at most: at once it lands ahead of the compaction boundary and is lost, after 300 ms among the rows still being stored. It needs its own `marginTop`, Claude Code adds no blank line, and a column of three cells for the ✂, which many terminals draw two cells wide.

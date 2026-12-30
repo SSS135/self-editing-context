@@ -594,7 +594,10 @@ export const register: Register = (on, options) => {
 
   on('ui.render', { plugin: 'context-fork', component: 'edited' }, ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
-    return h(Box, null, h(Text, { dimColor: true, wrap: 'wrap' }, `✂ ${e.props.text}`)) as RenderElement
+    // A blank line above, like every other row. Many terminals draw the scissors two cells wide, so they get a column of three.
+    return h(Box, { flexDirection: 'row', marginTop: 1 },
+      h(Box, { width: 3, flexShrink: 0 }, h(Text, { dimColor: true }, '✂')),
+      h(Box, { flexGrow: 1, flexShrink: 1 }, h(Text, { dimColor: true, wrap: 'wrap' }, e.props.text))) as RenderElement
   })
   on('ui.render', { component: 'Spinner' }, async ($, e, next) => {
     const p = await read($, progress)
