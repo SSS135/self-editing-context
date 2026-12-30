@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { isDue, messageText, stepText } from '../src/reminder'
+import { isDue, messageText, notEditedText, stepText } from '../src/reminder'
 
 /** The sizes at which reminders come while a conversation grows from `base`, its size at the start or after an edit. */
 function reminders(window: number, base = 33_000): number[] {
@@ -39,4 +39,9 @@ test('the texts name size and room, and are clearer when the context is nearly f
   expect(stepText({ tokens: 92_000, window: 108_000 }).includes('now, unless you are about to finish')).toBe(true)
   expect(messageText({ tokens: 70_000, window: 108_000 }, 'x').includes('If the message starts something')).toBe(true)
   expect(messageText({ tokens: 100_000, window: 108_000 }, 'x').includes('unless the message needs only a few steps')).toBe(true)
+})
+
+test('Claude is told when nothing was edited, and whether that comes again by itself', async () => {
+  expect(notEditedText('it was stopped', true).includes('not edited: it was stopped. The edit starts again by itself')).toBe(true)
+  expect(notEditedText('it was stopped', false).includes('starts again')).toBe(false)
 })

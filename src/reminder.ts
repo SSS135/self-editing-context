@@ -35,3 +35,8 @@ export function messageText(f: Fill, plugin: string): string {
       : `If the message starts something that does not need the details of that work, call ${TOOL} first, before you begin.`
   }`
 }
+
+/** After a call of the tool that edited nothing. */
+export function notEditedText(why: string, isRepeated: boolean): string {
+  return `Your context was not edited: ${why}. ${isRepeated ? "The edit starts again by itself with the user's next message" : 'It is as large as before'}. Go on with the work.`
+}

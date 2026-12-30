@@ -32,6 +32,9 @@
 | Two variables lower the threshold | Seen 2026-12-29 in a session whose window came from a Claude Code experiment (`autocompactSource: experiment`): the percent was ignored, 30 set against a threshold of 367k. The window variable alone starts an edit in a normal session; in such an experiment it is untested |
 | The tool is called `trim_context`, not `edit_context` | Version 0.1 hid a helper under that name. Claude Code keeps a withheld name for the session, also after an edit or a restart, so the tool never reached sessions that had run 0.1 |
 | At load the threshold is reset to what the settings' `env` holds | The process's value outlives a reload in the middle of an edit, and version 0.1 left its own behind: after an upgrade by `/reload-plugins` Claude Code then summarized at 6% (twice in 3 reads; none with the reset) |
+| Claude's answers stay in the chat as its own messages, newer ones fuller | Owner's wish, 2026-12-30: notes are hidden in the chat, so an answer moved into a note left a gap. Answers were 1.7% of what 30 real edits cut (tool output 78%, calls 19%), about 6k of 354k tokens in the edit that prompted this |
+| A blocked edit starts again with the person's next message | After Esc Claude Code refuses `agent.spawn` ("nobody has sent input since"), also in the turn of a message that was waiting at the Esc. Not documented; the mod goes by the text of the refusal. If that changes, the edit only fails with a row |
+| The row for the person waits for the next request, 3 s at most | Written 300 ms after an edit it landed between the rows Claude Code was still storing |
 | A cancelled fork is stopped from a timer | A hook the user interrupted can make no more calls |
 
 ## What an edit loses
@@ -84,6 +87,16 @@ Correction, 2026-12-30: "the user's messages stayed in their own words" does not
 | Rated 1 to 10 by both (0.3) | 25, 27, 23, 23% | 82 | 1, a program's line |
 
 The count overstates losses: the nine messages the ranked list dropped in A were answered questions, and their outcome was noted. With one line reworded, the same context kept 11 of 12: runs differ. Cost ($1.7 to 2.1 each) and time (77 to 131 s) did not change, no ratings were written out, all files were valid.
+
+Answers in the chat (0.4.1), same contexts, one run each. Kept as Claude's own messages, of all replies, and text left:
+
+| | A | B | C | D |
+|---|---|---|---|---|
+| Rated by both (0.3) | 6 of 30, 25% | 5 of 45, 27% | 17 of 21, 22% | 15 of 31, 23% |
+| Chat first, newer more useful | 26 of 30, 34% | 32 of 45, 26% | 13 of 21, 11% | 17 of 31, 23% |
+| The same, also answers given in the middle of work (0.4.1) | not run | not run | 19 of 21, 16% | 22 of 31, 28% |
+
+Of the replies the last version dropped, all but one in D are announcements of a next step. Typed messages: all 57 in C and D whole. Cost $1.8 to 2.5, time 121 to 183 s: a little slower than before.
 
 ## Version 0.1
 

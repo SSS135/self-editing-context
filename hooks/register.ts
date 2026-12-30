@@ -12,7 +12,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
-import { TOOL, isDue, messageText, stepText } from '../src/reminder'
+import { TOOL, isDue, messageText, notEditedText, stepText } from '../src/reminder'
 import { NOTE_PREFIX, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
 const PLUGIN = 'context-fork'
@@ -37,13 +37,16 @@ const LOWERED = { CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: '1', CLAUDE_CODE_AUTO_COMPACT
 const PERSON = new Set(['composer', 'bridge', 'sdk'])
 const MAX_WAIT_MS = 20 * 60_000
 const POLL_MS = 250
+const NOTICE_MS = 3000
 const CANCELLED = 'cancelled'
+/** Claude Code starts no agent for a mod between the person's Esc and their next message; one that was already waiting at the Esc does not count. */
+const BLOCKED = /nobody has sent input since/
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'SubagentHandback'])
 
 const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
-/** One conversation: the main one (`main`) or a subagent's id. `first`: the size at the first request seen, for a subagent its start. `base`: the size after the last edit or at the last reminder. `isDue`: each message of the person's brings a reminder, until an edit. */
-type Loop = { tokens: number; window: number; first?: number; base: number; settling: number; isDue: boolean; isAsked: boolean; steps: number }
+/** One conversation: the main one (`main`) or a subagent's id. `first`: the size at the first request seen, for a subagent its start. `base`: the size after the last edit or at the last reminder. `isDue`: each message of the person's brings a reminder, until an edit. `isBlocked`: Claude Code refused to start the fork, so the person's next message starts the edit again. `notice`: a line for the person that is not shown yet. */
+type Loop = { tokens: number; window: number; first?: number; base: number; settling: number; isDue: boolean; isAsked: boolean; isBlocked?: boolean; notice?: string; steps: number }
 type Job = {
   loop: string
   doc: Doc
@@ -186,14 +189,32 @@ async function follow($: Dollar, state: State): Promise<void> {
   loopOf(state, 'main', await windowOf($, undefined))
 }
 
-/** Tells the person what was cut: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
+/** Tells the person what was cut, or why nothing was: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
 async function tell($: Dollar, text: string, agentId: string | undefined): Promise<void> {
   if (agentId === undefined) {
-    await $.session.append({ message: { type: 'system', name: 'context-fork.edited', content: [{ type: 'text', text: `Context edited: ${text}` }] } })
+    await $.session.append({ message: { type: 'system', name: 'context-fork.edited', content: [{ type: 'text', text }] } })
     return
   }
   const agent = (await $.agent.list()).find((a) => a.id === agentId)
-  $.ui.toast(`Context of ${agent?.name ?? agent?.description ?? 'a subagent'} edited: ${text}`)
+  $.ui.toast(`${agent?.name ?? agent?.description ?? 'A subagent'}: ${text}`)
+}
+
+/** `tell` with the conversation's next request, or after a while if none comes: sooner, the row would land between the rows Claude Code is still storing. */
+function tellLater($: Dollar, loop: Loop, text: string, agentId: string | undefined): void {
+  loop.notice = text
+  $.session.waitUntil(new Promise<void>((resolve) => void $.clock.after(NOTICE_MS, () => void tellNow($, loop, agentId).then(resolve, () => resolve()))), { label: 'context edit notice' })
+}
+
+async function tellNow($: Dollar, loop: Loop, agentId: string | undefined): Promise<void> {
+  const text = loop.notice
+  if (text === undefined) return
+  loop.notice = undefined
+  await tell($, text, agentId)
+}
+
+/** Claude was told that the edit runs, so it is told when nothing was edited. Goes out with its next request. */
+async function tellClaude($: Dollar, why: string, isRepeated: boolean, agentId: string | undefined): Promise<void> {
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: notEditedText(why, isRepeated) }] }, ...(agentId === undefined ? {} : { agentId }) }).catch(() => undefined)
 }
 
 /** Claude does not see how full its context is, so it is told (src/reminder.ts says when and how). The main conversation is told again with the person's messages, and only then if its turn is over. */
@@ -363,6 +384,13 @@ export const register: Register = (on, options) => {
     if (e.turnId !== undefined || e.command || !PERSON.has(e.origin.kind)) return next(e)
     await follow($, state)
     const loop = loops.get('main')
+    if (loop?.isBlocked && !loop.isAsked && !loop.settling && (await engineMode($)) !== 'plan') {
+      loop.isBlocked = false
+      loop.isAsked = true
+      await moveThreshold($, state)
+      await record($, 'repeated', { loop: 'main', tokens: loop.tokens })
+      return next(e)
+    }
     if (!loop?.isDue || loop.isAsked || loop.settling || (await engineMode($)) === 'plan') return next(e)
     const tokens = Math.max(loop.tokens, loop.base)
     // Stays due until an edit: this message may still belong to the work before it, and the next one not.
@@ -380,7 +408,11 @@ export const register: Register = (on, options) => {
       await moveThreshold($, state)
       const { breakdown } = (await $.session.usage({ breakdown: 'summary' })).context
       await record($, 'edit did not start', { loop: key, tokens: asked.tokens, engineThreshold: breakdown?.autoCompactThreshold, windowFrom: breakdown?.autocompactSource, isAutoCompactEnabled: breakdown?.isAutoCompactEnabled })
+      const why = 'Claude Code did not start it'
+      tellLater($, asked, `Context edit failed, context unchanged: ${why}`, e.agentId)
+      await tellClaude($, why, false, e.agentId)
     }
+    if (asked) await tellNow($, asked, e.agentId).catch(() => undefined)
     const result = yield* next(e)
     const u = result.usage
     if (!u) return result
@@ -439,6 +471,7 @@ export const register: Register = (on, options) => {
     if (e.trigger === 'precompute' && !isPlan) return { skip: 'the context is edited when it is full' }
     if (!byPerson && !byClaude && !byEngine) return summarize()
     loop.isAsked = false
+    loop.isBlocked = false
     await moveThreshold($, state)
     if (isPlan) {
       if (byPerson) byPerson.said = 'Context unchanged: no edits in plan mode'
@@ -462,15 +495,26 @@ export const register: Register = (on, options) => {
     if (outcome.rows) {
       loop.settling = REQUESTS_TO_SETTLE
       if (byPerson) byPerson.said = 'Context edited'
-      // Once the edited rows stand, so that the line comes after them.
-      $.session.waitUntil(new Promise<void>((resolve) => void $.clock.after(300, () => void tell($, outcome.why, e.agentId).then(resolve, () => resolve()))), { label: 'context edit notice' })
+      tellLater($, loop, `Context edited: ${outcome.why}`, e.agentId)
       return { messages: outcome.rows, ...(loop.tokens ? { tokensBefore: loop.tokens } : {}) }
     }
-    const said = outcome.isError ? `Context edit failed, context unchanged: ${outcome.why}` : `Context unchanged: ${outcome.why}`
-    if (byPerson) byPerson.said = said
-    else $.ui.toast(said)
     // Claude Code's own compaction must still happen where it was due anyway.
-    return byEngine || (byClaude && loop.tokens >= OWN_FROM * loop.window) ? summarize() : { skip: outcome.why }
+    const isSummarized = !next.signal.aborted && (byEngine || (byClaude && loop.tokens >= OWN_FROM * loop.window))
+    loop.isBlocked = !isSummarized && e.agentId === undefined && BLOCKED.test(outcome.why)
+    const said = `${outcome.isError ? 'Context edit failed' : 'No context edit'}, ${isSummarized ? 'Claude Code summarizes instead' : 'context unchanged'}: ${outcome.why}${loop.isBlocked ? '. It starts again with your next message' : ''}`
+    if (byPerson) byPerson.said = said
+    if (next.signal.aborted) {
+      if (!byPerson) $.ui.toast(said)
+      return { skip: outcome.why }
+    }
+    if (isSummarized) {
+      const done = await summarize()
+      tellLater($, loop, said, e.agentId)
+      return done
+    }
+    tellLater($, loop, said, e.agentId)
+    if (byClaude) await tellClaude($, outcome.why, loop.isBlocked, e.agentId)
+    return { skip: outcome.why }
   }).catch(($, e, next) => {
     const loop = loops.get(e.agentId ?? 'main')
     if (loop) loop.isAsked = false
@@ -487,7 +531,7 @@ export const register: Register = (on, options) => {
     if (loop.settling) return { deny: 'This conversation was summarized or edited just now, so there is nothing to clear. Go on with the work.' }
     loop.isAsked = true
     await moveThreshold($, state)
-    return { result: 'The context is edited before your next step.' }
+    return { result: 'The edit runs before your next step. If nothing was edited, a note says so.' }
   })
 
   on('tool.call', { tool: WAIT_TOOL }, async ($, e, next) => {

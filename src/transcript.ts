@@ -342,10 +342,12 @@ When you stop, the file is checked and becomes the main session's conversation. 
 - Medium: keep it if it is useful, rewrite it shorter if it is of little use.
 - Large: rewrite it down to the part that is useful, with the exact paths, names and numbers still needed.
 
-Most useful are the user's messages, each with what of yours it answered (a "do it" says nothing without the proposal behind it), then decisions with their reasons, findings and unfinished work. Least useful are old tool calls and their output. You may merge and reorganize: a long stretch of old work, notes of earlier edits included, can become one short account of where things stand.
+Most useful is the chat itself: the user's messages, and what you told the user in reply. The user scrolls back through it, and notes are hidden there, so a reply that lives on only in a note leaves a gap. Keep each answer to a message of the user's as a message of yours, in its place, also one you gave while still working (without the tool calls beside it): a short one whole, a long one shortened to what it answered, proposed or asked. Mere announcements of the next step can go. Then come decisions with their reasons, findings and unfinished work. Least useful are old tool calls, their output and your remarks between them; a long stretch of old work, notes of earlier edits included, can become one short account of where things stand.
+
+Newer is more useful than older: the last exchanges stay nearly as they are, and the further back something lies, the lower you rate it and the shorter it gets.
 
 Rules:
-- Your own words go into notes, each on a line of its own: {"id":"note1","role":"note","text":"..."}
+- Your replies are shortened in place. Anything you write anew goes into notes, each on a line of its own: {"id":"note1","role":"note","text":"..."}
 - Edit or delete a message the user wrote only if you are absolutely sure it is no longer relevant, or if it is a large paste. The user's rules and wishes stay in their own words. The same holds for user messages inside "attached".
 - Leave the newest messages alone. If nothing is useless, leave the file as it is.
 

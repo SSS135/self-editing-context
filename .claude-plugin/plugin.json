@@ -1,6 +1,6 @@
 {
   "name": "context-fork",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Claude can clear its own context: a fork of the session edits the transcript as a file, and the checked file becomes the conversation",
   "author": { "name": "Alexander Penkin" },
   "types": "./types/index.d.ts",
