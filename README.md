@@ -1,55 +1,98 @@
-# context-fork
+<p align="center">
+  <img src="./assets/readme/hero.svg" width="100%" alt="Self-Editing Context for Claude Code. Example session before and after an edit: two blocks of tool output are cut, the messages stay, and the context falls from 175k to 60k tokens.">
+</p>
 
-Claude Code mod. Claude can clear its own context: when it calls the tool `trim_context`, a fork of the session edits the transcript as a file, and the checked file becomes the conversation. Works in the middle of a turn, for the main conversation and for Claude subagents. Claude is told how large its context is and warned before it is full; a full context is edited in place of Claude Code's summary.
+# Self-Editing Context for Claude Code
+
+A Claude Code mod that lets Claude trim its own context while it works. Claude calls the tool `trim_context`, a fork of the session edits the conversation like a file, and the work goes on in the same turn with a smaller context.
+
+`/compact` replaces the whole conversation by one summary. An edit goes message by message: old tool output and finished steps are cut or shortened, while your messages, Claude's answers, decisions and open work stay in place.
+
+<p align="center">
+  <img src="./assets/readme/demo.gif" width="100%" alt="Demo: Claude reads five log files and the context grows to 103k tokens. Claude calls trim_context, a dim row says that the log output was cut, and Claude writes the result file in the same turn. The context is then at 42k tokens.">
+  <br><sub>Real session, Claude Code 2.1.358 with Opus 5.6, played at double speed.</sub>
+</p>
+
+## Install
+
+In a terminal session of Claude Code:
 
 ```
-claude plugin marketplace add X:\src\plugins\context-fork
-claude plugin install context-fork@context-fork
+/plugin install self-editing-context --marketplace SSS135/self-editing-context
 ```
 
-New sessions then read it from this folder. `claude plugin disable context-fork@context-fork` turns it off.
+Or from a shell:
 
-Written for Claude Code 2.1.358. An update can change the hook behaviour it relies on; re-run the checks below after one.
+```
+claude plugin install self-editing-context --marketplace SSS135/self-editing-context
+```
 
-## In a session
+Needs a Claude Code version with mods, in the terminal 2.1.287 or later. Written for and tested with 2.1.358 on Windows and Linux. On macOS only the unit tests run. The mod relies on Claude Code behaviour that is not documented, so an update can break it.
 
-- Claude decides when to call `trim_context`. The edit runs before its next step.
-- After every 16k tokens of growth Claude gets one line: "Context: 175k tokens; at 367k it is cut automatically." 32k tokens before Claude Code compacts it is told to call the tool now. Subagents too. In the main conversation each later message you send that starts a turn repeats that warning until an edit. These lines are not shown, only logged.
-- `/edit-context` (terminal only) starts an edit by hand. The transcript shows it as `/compact by editing (context-fork)`.
-- A full context is edited too, main or subagent. Claude Code summarizes instead if the edit fails, if it would leave 75% or more, right after another edit or summary, and in plan mode. `/compact` is always Claude Code's own.
-- The spinner of the conversation being edited, main or subagent, reads "Editing context", with the attempt number from the second one on. After an edit a dim row marked ✂ stays in the conversation: tokens before, share of the text cut, and what the fork cut in its own words; the model never reads it. An edit that failed or changed nothing leaves such a row too, with the reason, and Claude is told if it had asked for it. For a subagent it is a toast.
-- Esc cancels the edit and the turn. The context stays as it was.
-- A message that was already waiting when you press Esc does not count as new input for Claude Code: until your next one it starts no agent for a mod, so an edit asked for in between fails. It starts again by itself with that next message.
+To turn it off: `claude plugin disable self-editing-context`.
+
+## What you see
+
+- **Claude decides when to trim.** After every 16k tokens of growth it gets one line: "Context: 175k tokens; at 367k it is cut automatically." 32k tokens before Claude Code compacts, it is told to call the tool now. You don't see these lines.
+- **A full context is edited too**, in place of Claude Code's summary. Claude Code summarizes instead if the edit fails, if it would leave 75% or more, right after another edit or summary, and in plan mode. `/compact` always stays Claude Code's own.
+- **`/edit-context`** (terminal only) starts an edit by hand.
+- **The spinner reads "Editing context"** during an edit. Afterwards a dim row marked ✂ says how large the context was, how much was cut and what. If an edit fails or changes nothing, the row gives the reason.
+- **Esc cancels the edit** and the turn. The context stays as it was.
+- **Subagents** are edited in the same way.
+
+## Cost
+
+An edit is not free: the fork reads your context from the cache and writes the edit, and the cache after the first change is written again.
+
+| | Context edit | `/compact` |
+|---|---|---|
+| Session of about 107k tokens, Opus 5.6, list price | $0.39 to 0.41 | $0.32 to 0.34 |
+| Facts recalled afterwards | 45 of 45 | 44 of 45 |
+| Pause | 10 to 31 s | 14 to 15 s |
+
+Editing four larger saved contexts cost $1.7 to 2.5 each and took one to three minutes. There is no proof that the mod makes Claude Code cheaper or better overall: the recall test was too easy to tell the two apart, and a replay of published sessions estimated anything from 8% less to 18% more than the default. Details in [docs/design.md](docs/design.md) and [docs/research](docs/research).
+
+An edit also loses things: Claude's thinking after the first changed message, pictures in changed messages (saved as files, with the path left in the text), and tools loaded through ToolSearch, which have to be searched again.
+
+## What it does on your machine
+
+- **Copies of your conversation.** Each edit saves the conversation before and after it, with its pictures, beside the session's transcript in `<session id>/self-editing-context/`, so Claude can look up what was cut. They are deleted once the transcript is older than `cleanupPeriodDays` (Claude Code's setting, 30 days by default) or gone.
+- **A working copy** in the temp folder, deleted when the edit ends. If Claude Code is closed in the middle of an edit, a later session deletes it after a day.
+- **File access.** The fork may use only file tools and the shell. The mod approves Read, Edit, Write and Grep on the working copy without asking, and Read and Grep on the saved copies of the session, for Claude too. The fork's Edit and Write on any other file are refused. Shell commands follow your permission rules, marked "from the self-editing-context plugin"; without a terminal (`claude -p`) in default mode they are refused.
+- **Two environment variables of the Claude Code process**, `CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW`, are lowered for the moment that starts an edit and then put back. When the mod loads, it resets both to what `env` in your settings says, so values set only in the shell do not count.
+- **No network access of its own.** The fork is an agent of your session and uses your plan or API key like any other.
+
+## Details
+
+- In the main conversation, each later message of yours that starts a turn repeats the warning until an edit.
+- `/edit-context` shows in the transcript as `/compact by editing (self-editing-context)`.
 - Your messages and Claude's answers to them stay in the chat, long answers shortened, older ones more. Tool calls, their output and announcements go first.
-- After an edit your answers to Claude's questions still show as the usual block, in full and with your notes. The lines Claude Code marks `· summary` come back as normal text where the fork keeps them.
+- Your answers to Claude's questions still show as the usual block after an edit, in full and with your notes. The lines Claude Code marks `· summary` come back as normal text where the fork keeps them.
+- The fork's own notes are hidden in the conversation view; ctrl+o shows them.
 - No size lines, warnings or edits in plan mode.
-- The fork's notes are hidden in the conversation view; ctrl+o shows them.
+- Idle compaction (`idleCompaction` in the settings) is answered with an edit as well.
 - A resumed session keeps its counters.
-- Idle compaction (`idleCompaction` in Claude Code's settings) is answered with an edit as well.
-- In default mode the fork's scripts ask for permission like any other command, marked "from the context-fork plugin". Auto mode decides without a question; without a terminal (`claude -p`) in default mode they are refused.
+- A message that was already waiting when you press Esc does not count as new input for Claude Code: until your next one it starts no agent for a mod, so an edit asked for in between fails. It starts again by itself with that next message.
 - After an edit the screen can keep showing "Waiting for 1 background agent to finish" and "1 agent". The fork has ended; new prompts work.
 
-## Options
+**Option** `attempts` (10): how often the fork may hand in the file before the edit is reported as failed.
 
-`attempts` (10): how often the fork may hand in the file before the edit is reported as failed.
+**Files** in `<session id>/self-editing-context/`:
 
-`CLAUDE_AUTOCOMPACT_PCT_OVERRIDE` and `CLAUDE_CODE_AUTO_COMPACT_WINDOW` count only from `env` in the settings: the mod resets the process's own values when it loads.
-
-## Files
-
-Beside the session's transcript, in `<session id>/context-fork/`:
-
-- `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and pictures from tool results and pasted ones. A line in the edited conversation gives Claude the path of the original.
+- `<edit>/original.json`, `edited.json`, `image-N.png`: before, after, and the pictures.
 - `log.jsonl`: `told size`, `reminded` (the warning), `edited` (size, attempts, seconds, fork usage), `size after`, `left unchanged`, `freed too little`, `failed`, `repeated` (a blocked edit starts again). `edit did not start` marks a call of the tool that Claude Code did not follow with a compaction.
 - `counters.json`: the size after the last edit or at the last line about it, whether the warning is due, and the current size.
 
-The working copy is in `%TEMP%\context-fork\`. Nothing is cleaned up.
-
-## Checks
+## Development
 
 ```
-claude plugin validate X:\src\plugins\context-fork
-claude plugin test X:\src\plugins\context-fork
+claude plugin validate .
+claude plugin test .
+claude --plugin-dir .
 ```
 
-Reasons and known limits: [docs/design.md](docs/design.md).
+How it works, the reasons and the measurements: [docs/design.md](docs/design.md). The mod was called context-fork before 1.0.0; reports in `docs/research` use that name.
+
+## License
+
+[MIT](LICENSE)

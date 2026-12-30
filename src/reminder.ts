@@ -1,6 +1,6 @@
 /** When Claude is told how full its context is, and in which words. */
 
-export const TOOL = 'mcp__context-fork__trim_context'
+export const TOOL = 'mcp__self-editing-context__trim_context'
 
 /** `window`: the size at which Claude Code compacts by itself. */
 export type Fill = { tokens: number; window: number }

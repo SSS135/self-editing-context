@@ -1,6 +1,6 @@
 {
-  "name": "context-fork",
-  "description": "A fork of the session edits its context.",
+  "name": "self-editing-context",
+  "description": "Claude trims its own context in the middle of work",
   "owner": { "name": "SSS135" },
-  "plugins": [{ "name": "context-fork", "source": "./" }]
+  "plugins": [{ "name": "self-editing-context", "source": "./", "description": "Claude trims its own context in the middle of work, in place of one summary of everything" }]
 }

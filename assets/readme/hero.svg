@@ -1,0 +1,73 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="480" viewBox="0 0 1200 480" role="img" aria-labelledby="title desc">
+  <title id="title">Self-Editing Context for Claude Code</title>
+  <desc id="desc">Illustration of one Claude Code session before and after an edit. Before, two blocks of tool output are marked for cutting and the context holds 175k tokens. After, only the messages are left, the context holds 60k tokens, and Claude goes on.</desc>
+
+  <defs>
+    <g id="scissors" fill="none" stroke-width="3.5" stroke-linecap="round">
+      <path d="M-9 -5 L17 9 M-9 5 L17 -9"/>
+      <circle cx="-14" cy="-8" r="5.5"/>
+      <circle cx="-14" cy="8" r="5.5"/>
+    </g>
+  </defs>
+
+  <rect width="1200" height="480" rx="24" fill="#111318"/>
+
+  <g id="title-block" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <text x="64" y="118" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" letter-spacing="2" fill="#e07a55">CLAUDE CODE PLUGIN</text>
+    <text x="62" y="184" font-size="48" font-weight="700" fill="#f1efeb">Self-Editing</text>
+    <text x="62" y="244" font-size="48" font-weight="700" fill="#f1efeb">Context</text>
+    <text font-size="21" fill="#b4b9c1">
+      <tspan x="64" y="300">Claude cuts old tool output from its</tspan>
+      <tspan x="64" y="329">context and goes on in the same turn.</tspan>
+      <tspan x="64" y="358">Your messages, its answers and</tspan>
+      <tspan x="64" y="387">decisions stay.</tspan>
+    </text>
+  </g>
+
+  <g id="session" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+    <rect x="516" y="36" width="628" height="408" rx="16" fill="#1a1d23" stroke="#2c3139" stroke-width="2"/>
+    <path d="M516 84 H1144 M830 84 V444" stroke="#2c3139" stroke-width="2"/>
+    <text x="540" y="67" font-size="18" fill="#9aa1ab">Example session: before</text>
+    <text x="854" y="67" font-size="18" fill="#9aa1ab">After</text>
+
+    <g id="messages" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="18" fill="#f1efeb">
+      <text x="540" y="120">&gt; Fix the login bug</text>
+      <text x="540" y="224">Found the cause.</text>
+      <text x="540" y="328">&gt; Keep the old API</text>
+
+      <text x="854" y="120">&gt; Fix the login bug</text>
+      <text x="854" y="156">Found the cause.</text>
+      <text x="854" y="192">&gt; Keep the old API</text>
+    </g>
+
+    <g id="tool-output">
+      <rect x="541" y="136" width="264" height="62" rx="6" fill="#e6b450" fill-opacity="0.1" stroke="#e6b450" stroke-width="2" stroke-dasharray="7 6"/>
+      <text x="560" y="160" font-size="16" fill="#e6b450">Tool output</text>
+      <path d="M563 180 H742" stroke="#e6b450" stroke-opacity="0.55" stroke-width="6" stroke-linecap="round"/>
+      <rect x="541" y="240" width="264" height="62" rx="6" fill="#e6b450" fill-opacity="0.1" stroke="#e6b450" stroke-width="2" stroke-dasharray="7 6"/>
+      <text x="560" y="264" font-size="16" fill="#e6b450">Tool output</text>
+      <path d="M563 284 H704" stroke="#e6b450" stroke-opacity="0.55" stroke-width="6" stroke-linecap="round"/>
+      <use href="#scissors" transform="translate(782 136) scale(-1.15 1.15)" stroke="#e07a55"/>
+      <use href="#scissors" transform="translate(782 240) scale(-1.15 1.15)" stroke="#e07a55"/>
+    </g>
+
+    <g id="after-edit">
+      <use href="#scissors" x="874" y="232" stroke="#9aa1ab"/>
+      <text x="904" y="238" font-size="18" fill="#9aa1ab">Tool output cut</text>
+      <text x="854" y="282" font-size="18" fill="#e07a55">Claude goes on here</text>
+    </g>
+
+    <g id="meter">
+      <path d="M516 352 H1144" stroke="#2c3139" stroke-width="2"/>
+      <text x="540" y="394" font-size="28" font-weight="700" fill="#e6b450">175k tokens</text>
+      <rect x="540" y="410" width="266" height="12" rx="6" fill="#2c3139"/>
+      <rect x="540" y="410" width="234" height="12" rx="6" fill="#e6b450"/>
+      <text x="854" y="394" font-size="28" font-weight="700" fill="#7fc98f">60k tokens</text>
+      <rect x="854" y="410" width="266" height="12" rx="6" fill="#2c3139"/>
+      <rect x="854" y="410" width="80" height="12" rx="6" fill="#7fc98f"/>
+    </g>
+
+    <circle cx="830" cy="352" r="21" fill="#1a1d23" stroke="#4a515c" stroke-width="2"/>
+    <path d="M820 352 H839 M832 344 L840 352 L832 360" fill="none" stroke="#f1efeb" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+</svg>

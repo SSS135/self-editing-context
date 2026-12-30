@@ -425,7 +425,7 @@ export function largest(doc: Doc): string {
 }
 
 export function forkPrompt(path: string, original: string, doc: Doc): string {
-  return `This is the context-fork plugin, which the user installed to keep this session's context small. The main session has paused and waits for you. You are a fork of it, and this message is your whole task: clear what is useless out of the session's transcript file. The main session does the user's work itself once you are done, so do not carry on with that work, and change no other file but this one:
+  return `This is the self-editing-context plugin, which the user installed to keep this session's context small. The main session has paused and waits for you. You are a fork of it, and this message is your whole task: clear what is useless out of the session's transcript file. The main session does the user's work itself once you are done, so do not carry on with that work, and change no other file but this one:
 ${path}
 
 It is a JSON array, one message per line. You already have the conversation in context, so do not read the whole file; go straight to the messages to change. The system prompt, tool definitions, skill lists and project instructions are not in it and stay as they are. An untouched copy is at ${original}
@@ -459,4 +459,4 @@ When the file is ready, reply with one or two plain sentences for the user: what
 }
 
 export const fixPrompt = (path: string, problems: readonly string[], attempt: number, of: number): string =>
-  `The context-fork plugin checked ${path} (attempt ${attempt} of ${of}) and cannot use it yet. Fix this in the file, then stop again:\n${problems.map((p) => `- ${p}`).join('\n')}`
+  `The self-editing-context plugin checked ${path} (attempt ${attempt} of ${of}) and cannot use it yet. Fix this in the file, then stop again:\n${problems.map((p) => `- ${p}`).join('\n')}`

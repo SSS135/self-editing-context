@@ -3,6 +3,6 @@ export type Progress = { attempts: Record<string, number>; of: number }
 
 declare module 'claude-code' {
   interface PluginState {
-    'context-fork': { edits: Progress }
+    'self-editing-context': { edits: Progress }
   }
 }

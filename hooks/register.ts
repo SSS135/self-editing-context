@@ -1,4 +1,4 @@
-// context-fork: when Claude or the person asks for it, a fork of the conversation edits the transcript
+// self-editing-context: when Claude or the person asks for it, a fork of the conversation edits the transcript
 // as a file, and the checked file becomes the conversation. Also in the middle of a turn.
 //
 // How it hangs together (docs/design.md has the reasons):
@@ -12,16 +12,17 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
+import { FOLDER, removeFolder, sweep } from '../src/cleanup'
 import { TOOL, isNearlyFull, lineDue, messageText, notEditedText, sizeText, warningText } from '../src/reminder'
 import { NOTE_PREFIX, QUESTIONS, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
-const PLUGIN = 'context-fork'
-const WAIT_TOOL = 'mcp__context-fork__wait_for_edit'
+const PLUGIN = FOLDER
+const WAIT_TOOL = 'mcp__self-editing-context__wait_for_edit'
 /** A new size counts from the second request after an edit: Claude Code sends its tool and skill lists again with that one. */
 const REQUESTS_TO_SETTLE = 2
 const COMMAND = 'edit-context'
 /** What the command writes after `/compact`: it marks the compaction this mod answers with an edit. */
-const MARK = 'by editing (context-fork)'
+const MARK = 'by editing (self-editing-context)'
 /** Claude Code compacts by itself this far below the window; used where it does not state its threshold. */
 const RESERVED = 33_000
 /** From this share of the window on, Claude Code's own compaction runs even while another conversation's edit has lowered the threshold. */
@@ -38,12 +39,13 @@ const PERSON = new Set(['composer', 'bridge', 'sdk'])
 const MAX_WAIT_MS = 20 * 60_000
 const POLL_MS = 250
 const NOTICE_MS = 3000
+const SWEEP_AFTER_MS = 5000
 const CANCELLED = 'cancelled'
 /** Claude Code starts no agent for a mod between the person's Esc and their next message; one that was already waiting at the Esc does not count. */
 const BLOCKED = /nobody has sent input since/
 const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'PowerShell', 'SubagentHandback'])
 
-const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
+const progress = atom({ plugin: 'self-editing-context', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
 /** One conversation: the main one (`main`) or a subagent's id. `first`: the size at the first request seen, for a subagent its start. `base`: the size after the last edit or at the last line about the size. `isDue`: each message of the person's brings the warning, until an edit. `isBlocked`: Claude Code refused to start the fork, so the person's next message starts the edit again. `notice`: a line for the person that is not shown yet. */
 type Loop = { tokens: number; window: number; first?: number; base: number; settling: number; isDue: boolean; isAsked: boolean; isBlocked?: boolean; notice?: string; steps: number }
@@ -83,12 +85,12 @@ const thousands = (n: number): string => `${Math.round(n / 1000)}k`
 async function archiveRoot($: Dollar): Promise<string> {
   const { transcriptPath } = await $.session.info()
   const base = transcriptPath ? slash(transcriptPath).replace(/\.jsonl$/, '') : `${await tempRoot($)}/${await $.session.id()}`
-  return `${base}/context-fork`
+  return `${base}/${FOLDER}`
 }
 
 async function tempRoot($: Dollar): Promise<string> {
   const dir = (await $.env.get('TEMP')) ?? (await $.env.get('TMPDIR')) ?? '/tmp'
-  return `${slash(dir).replace(/\/$/, '')}/context-fork`
+  return `${slash(dir).replace(/\/$/, '')}/${FOLDER}`
 }
 
 async function record($: Dollar, what: string, data: Record<string, unknown>): Promise<void> {
@@ -192,7 +194,7 @@ async function follow($: Dollar, state: State): Promise<void> {
 /** Tells the person what was cut, or why nothing was: a row that stays at this point of the conversation (the model never reads it; drawn below, `$.ui.log` is gone after 5 seconds); for a subagent a toast. */
 async function tell($: Dollar, text: string, agentId: string | undefined): Promise<void> {
   if (agentId === undefined) {
-    await $.session.append({ message: { type: 'system', name: 'context-fork.edited', content: [{ type: 'text', text }] } })
+    await $.session.append({ message: { type: 'system', name: 'self-editing-context.edited', content: [{ type: 'text', text }] } })
     return
   }
   const agent = (await $.agent.list()).find((a) => a.id === agentId)
@@ -268,7 +270,16 @@ async function runFork($: Dollar, job: Job, name: string, attempts: number, aban
   } else if (!job.checked?.ok) job.failure ??= `the file was still not valid after ${Math.min(job.attempt, attempts)} attempts: ${job.checked && !job.checked.ok ? job.checked.problems[0] : 'nothing was handed in'}`
 }
 
-async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: string | undefined, loop: Loop, jobs: Set<Job>, abandoned: Set<string>, attempts: number, signal: AbortSignal): Promise<Outcome> {
+/** Deletes the working copies of ended edits. A cancelled fork may still write, so its copy waits until it has stopped. */
+async function clearFolders($: Dollar, folders: Map<string, string | undefined>, abandoned: ReadonlySet<string>): Promise<void> {
+  for (const [folder, forkId] of [...folders]) {
+    if (forkId !== undefined && abandoned.has(forkId)) continue
+    const isGone = await removeFolder($, folder).then(() => true, async () => !(await $.fs.exists(folder).catch(() => true)))
+    if (isGone) folders.delete(folder)
+  }
+}
+
+async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: string | undefined, loop: Loop, jobs: Set<Job>, abandoned: Set<string>, folders: Map<string, string | undefined>, attempts: number, signal: AbortSignal): Promise<Outcome> {
   const started = await $.clock.now()
   const root = await archiveRoot($)
   const name = `${agentId ? `${agentId}-` : ''}${started}`
@@ -297,7 +308,9 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
   } finally {
     jobs.delete(job)
     signal.removeEventListener('abort', cancel)
+    folders.set(job.path.replace(/\/[^/]*$/, ''), job.forkId)
   }
+  if (!job.isCancelled) await clearFolders($, folders, abandoned)
   const checked = job.checked
   const isValid = !job.failure && checked?.ok === true
   const facts = {
@@ -330,6 +343,8 @@ export const register: Register = (on, options) => {
   const jobs = new Set<Job>()
   /** Forks of cancelled edits, until they are stopped. */
   const abandoned = new Set<string>()
+  /** Working copies to delete, each with its fork. */
+  const folders = new Map<string, string | undefined>()
   const state: State = { loops, saved: {}, session: '' }
   /** An edit the person asked for with the command, and what came of it. */
   let request: { said: string } | undefined
@@ -338,7 +353,7 @@ export const register: Register = (on, options) => {
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    await $.tool.register({ name: 'wait_for_edit', description: 'Internal to the context-fork plugin.', isDeferred: true })
+    await $.tool.register({ name: 'wait_for_edit', description: 'Internal to the self-editing-context plugin.', isDeferred: true })
     await $.tool.register({
       name: 'trim_context',
       description: 'Edits your own context: a fork of this conversation removes or shortens what is no longer needed and keeps requirements, decisions, findings and open work. It runs before your next step, and then you go on with the smaller context. Earlier thinking is lost. A smaller context costs less with every step and keeps you focused. When to use it is up to you.',
@@ -353,6 +368,12 @@ export const register: Register = (on, options) => {
         await $.tool.call({ tool: 'TaskStop', task_id: id }).catch(() => undefined)
         if (!(await $.agent.list()).some((a) => a.id === id && a.taskStatus === 'running')) abandoned.delete(id)
       }
+      await clearFolders($, folders, abandoned)
+    })
+    // Later, so that a start waits for nothing.
+    $.clock.after(SWEEP_AFTER_MS, async () => {
+      const { transcriptPath } = await $.session.info()
+      await sweep($, transcriptPath ? slash(transcriptPath) : undefined, await tempRoot($), await $.session.id()).catch(() => undefined)
     })
     return started
   })
@@ -484,7 +505,7 @@ export const register: Register = (on, options) => {
     await update($, progress, (p) => ({ attempts: { ...p.attempts, [key]: 1 }, of: attempts }))
     let outcome: Outcome
     try {
-      outcome = await editContext($, e.messages, e.agentId, loop, jobs, abandoned, attempts, next.signal)
+      outcome = await editContext($, e.messages, e.agentId, loop, jobs, abandoned, folders, attempts, next.signal)
     } catch (error) {
       outcome = { why: error instanceof Error ? error.message : String(error), isError: true }
     } finally {
@@ -521,8 +542,8 @@ export const register: Register = (on, options) => {
   }).catch(($, e, next) => {
     const loop = loops.get(e.agentId ?? 'main')
     if (loop) loop.isAsked = false
-    if (e.instructions?.startsWith(MARK)) return { skip: 'the context-fork plugin failed; context unchanged' }
-    return next.called || !state.threshold || !loop || loop.tokens >= OWN_FROM * loop.window ? next(e) : { skip: 'the context-fork plugin failed; context unchanged' }
+    if (e.instructions?.startsWith(MARK)) return { skip: 'the self-editing-context plugin failed; context unchanged' }
+    return next.called || !state.threshold || !loop || loop.tokens >= OWN_FROM * loop.window ? next(e) : { skip: 'the self-editing-context plugin failed; context unchanged' }
   })
 
   on('tool.call', { tool: TOOL }, async ($, e, next) => {
@@ -615,7 +636,7 @@ export const register: Register = (on, options) => {
         h(Box, { flexDirection: 'column', flexGrow: 1, flexShrink: 1 }, ...lines.map((line) => h(Text, { dimColor: true, wrap: 'wrap' }, line))))) as RenderElement
   })
 
-  on('ui.render', { plugin: 'context-fork', component: 'edited' }, ($, e) => {
+  on('ui.render', { plugin: 'self-editing-context', component: 'edited' }, ($, e) => {
     const { Box, Text } = $.ui.resolve(e)
     // A blank line above, like every other row. Many terminals draw the scissors two cells wide, so they get a column of three.
     return h(Box, { flexDirection: 'row', marginTop: 1 },

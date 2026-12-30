@@ -1,5 +1,7 @@
 # Design
 
+The mod was called context-fork before 1.0.0; measurements and reports from that time use the old name.
+
 ## Flow
 
 1. `turn.step` reads the size of each conversation from the request's usage and appends a line about it that only the model reads.
@@ -39,6 +41,8 @@
 | Idle compaction needs nothing of its own | It arrives as `auto`. Tested 2026-12-30: a session of 145k tokens was edited after about 54 idle minutes; one closed and resumed after 66 minutes was not compacted at all |
 | A blocked edit starts again with the person's next message | After Esc Claude Code refuses `agent.spawn` ("nobody has sent input since"), also in the turn of a message that was waiting at the Esc. Not documented; the mod goes by the text of the refusal. If that changes, the edit only fails with a row |
 | The row for the person waits for the next request, 3 s at most | Written 300 ms after an edit it landed between the rows Claude Code was still storing |
+| Working copies go when their edit ends; after a cancel, once the fork has stopped | The fork may still be writing. A copy left by a crash goes after a day, longer than any edit may take |
+| Originals go with the age of the transcript (`cleanupPeriodDays`), not their own | A resumed session still points Claude to them. Folders named `context-fork`, from before 1.0.0, are left alone |
 | A cancelled fork is stopped from a timer | A hook the user interrupted can make no more calls |
 
 ## What an edit loses
@@ -125,4 +129,4 @@ Comparison with other projects: `docs/research/`.
 
 Recorded frame by frame in the fullscreen terminal. Claude Code swaps in the edited conversation and shows it at several scroll positions within about 0.1 s; the ✂ row follows with the next request and moves the text up once more; the fork's line under the prompt goes after about 1.5 s. Hiding the notes adds nothing: the jumps are the same without it.
 
-The ✂ row is a named notice (`$.session.append`, name `context-fork.edited`) drawn by the mod. `$.ui.log` is gone after 5 seconds. It is written with the next request, 3 s after the swap at most: at once it lands ahead of the compaction boundary and is lost, after 300 ms among the rows still being stored. It needs its own `marginTop`, Claude Code adds no blank line, and a column of three cells for the ✂, which many terminals draw two cells wide.
+The ✂ row is a named notice (`$.session.append`, name `self-editing-context.edited`) drawn by the mod. `$.ui.log` is gone after 5 seconds. It is written with the next request, 3 s after the swap at most: at once it lands ahead of the compaction boundary and is lost, after 300 ms among the rows still being stored. It needs its own `marginTop`, Claude Code adds no blank line, and a column of three cells for the ✂, which many terminals draw two cells wide.

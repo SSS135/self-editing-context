@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#1E293B"/>
+      <stop offset="1" stop-color="#0B1120"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#bg)"/>
+  <!-- lines that stay -->
+  <rect x="150" y="160" width="724" height="104" rx="52" fill="#2DD4BF"/>
+  <rect x="150" y="760" width="724" height="104" rx="52" fill="#2DD4BF"/>
+  <!-- line being cut -->
+  <path d="M640,460 H822 A52,52 0 0 1 822,564 H640 Z" fill="#A78BFA"/>
+  <!-- scissors: blades, handles, pivot -->
+  <g fill="#E2E8F0" stroke="#E2E8F0" stroke-width="12" stroke-linejoin="round">
+    <path d="M299,455 L452,546 L643,645 Q712,680 752,624 L325,405 Z"/>
+    <path d="M299,569 L452,478 L643,379 Q712,344 752,400 L325,619 Z"/>
+  </g>
+  <g fill="none" stroke="#E2E8F0" stroke-width="54">
+    <circle cx="250" cy="398" r="68"/>
+    <circle cx="250" cy="626" r="68"/>
+  </g>
+  <circle cx="486" cy="512" r="20" fill="#131C2E"/>
+</svg>
