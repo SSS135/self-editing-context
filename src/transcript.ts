@@ -11,6 +11,8 @@ type Result = { id: string; error?: true; text: string; attached?: string; image
 export type Entry = {
   id: string
   role: 'user' | 'assistant' | 'note'
+  /** The line Claude Code shows in place of text Claude wrote between tool calls; it is stored as thinking. */
+  summary?: true
   text?: string
   images?: string[]
   tool_calls?: { id: string; tool: string; input: Record<string, unknown> }[]
@@ -73,10 +75,40 @@ export function pictures(api: readonly ApiMessage[], rows: readonly Row[]): Pict
   return out
 }
 
+/** Such a line is a thinking block whose signature names it; without that name it stays hidden like all thinking. */
+function isSummary(b: { [field: string]: unknown }): boolean {
+  if (b.type !== 'thinking' || typeof b.thinking !== 'string' || !b.thinking.trim() || typeof b.signature !== 'string') return false
+  try {
+    return atob(b.signature.slice(0, 80)).includes('narration')
+  } catch {
+    return false
+  }
+}
+
+/** The thinking blocks ahead of each text and call, in order: the summary line, or nothing for real thinking. The rows show both as empty. */
+function thinkingAhead(api: readonly ApiMessage[]): (m: Row) => (string | undefined)[] {
+  const ahead = new Map<string, (string | undefined)[][]>()
+  for (const m of api) {
+    if (m.role !== 'assistant') continue
+    let blocks: (string | undefined)[] = []
+    for (const b of m.content) {
+      if (b.type === 'thinking' || b.type === 'redacted_thinking') blocks.push(isSummary(b) ? String(b.thinking).trim() : undefined)
+      else {
+        const key = b.type === 'tool_use' ? String(b.id) : `text:${String(b.text)}`
+        ahead.set(key, [...(ahead.get(key) ?? []), blocks])
+        blocks = []
+      }
+    }
+  }
+  return (m) => ahead.get(m.toolUses[0]?.tool_use_id ?? `text:${m.text}`)?.shift() ?? []
+}
+
 const isEmpty = (m: Row): boolean => !m.text.trim() && !m.toolUses.length && !m.toolResults?.length
 
 export function render(all: readonly Row[], api: readonly ApiMessage[], images: ReadonlyMap<string, string[]>): Doc {
   const attached = attachments(api, all)
+  const ahead = thinkingAhead(api)
+  const summaries = new Map<Row, string>()
   const rows: Row[] = []
   const hidden: Row[][] = []
   let waiting: Row[] = []
@@ -85,6 +117,18 @@ export function render(all: readonly Row[], api: readonly ApiMessage[], images: 
       waiting.push(m)
       continue
     }
+    const blocks = m.role === 'assistant' ? ahead(m) : []
+    if (blocks.length === waiting.length) {
+      const empty = waiting
+      waiting = []
+      blocks.forEach((said, i) => {
+        if (said === undefined) return void waiting.push(empty[i]!)
+        summaries.set(empty[i]!, said)
+        rows.push(empty[i]!)
+        hidden.push(waiting)
+        waiting = []
+      })
+    }
     rows.push(m)
     hidden.push(waiting)
     waiting = []
@@ -92,7 +136,7 @@ export function render(all: readonly Row[], api: readonly ApiMessage[], images: 
   const entries = rows.map((m, i): Entry => ({
     id: `m${i + 1}`,
     role: m.role,
-    ...(m.text ? { text: m.text } : {}),
+    ...(summaries.has(m) ? { summary: true as const, text: summaries.get(m)! } : m.text ? { text: m.text } : {}),
     ...(m.role === 'user' && !m.toolResults?.length && images.has(`text:${m.text}`) ? { images: images.get(`text:${m.text}`)! } : {}),
     ...(m.toolUses.length ? { tool_calls: m.toolUses.map((t) => ({ id: t.tool_use_id, tool: t.tool, input: t.input })) } : {}),
     ...(m.toolResults?.length
@@ -118,10 +162,13 @@ function groupsOf(entries: readonly Entry[], api: readonly ApiMessage[]): string
     const id = x.tool_calls?.[0]?.id ?? x.tool_results?.[0]?.id
     return id === undefined ? undefined : (batch.get(id) ?? id)
   }
-  return entries.map((x, i) => {
-    const next = entries[i + 1]
-    return of(x) ?? (x.role === 'assistant' && next?.role === 'assistant' ? of(next) : undefined) ?? x.id
-  })
+  const out: string[] = []
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const x = entries[i]!
+    // Text and summary lines go with the call or text they precede.
+    out[i] = of(x) ?? (x.role === 'assistant' && entries[i + 1]?.role === 'assistant' ? out[i + 1]! : x.id)
+  }
+  return out
 }
 
 /** One message per line, so a line number names a message. */
@@ -146,10 +193,11 @@ const unknownKeys = (x: Record<string, unknown>, known: readonly string[], at: s
 
 function shapeProblems(x: unknown, at: string): string[] {
   if (!isRecord(x)) return [`${at}: not an object`]
-  const out = unknownKeys(x, ['id', 'role', 'text', 'images', 'tool_calls', 'tool_results'], at)
+  const out = unknownKeys(x, ['id', 'role', 'summary', 'text', 'images', 'tool_calls', 'tool_results'], at)
   if (typeof x.id !== 'string' || !x.id) out.push(`${at}: "id" must be a string`)
   if (x.role !== 'user' && x.role !== 'assistant' && x.role !== 'note') out.push(`${at}: "role" must be user, assistant or note`)
   if (!isOptional(x.text, 'string')) out.push(`${at}: "text" must be a string`)
+  if (!isOptional(x.summary, 'boolean')) out.push(`${at}: "summary" must be true or left out`)
   if (!isPaths(x.images)) out.push(`${at}: "images" must be a list of paths`)
   if (x.tool_calls !== undefined) {
     if (!Array.isArray(x.tool_calls)) out.push(`${at}: "tool_calls" must be a list`)
@@ -234,11 +282,54 @@ function pairProblems(entries: readonly Entry[], doc: Doc): string[] {
   return out
 }
 
+/** What a question round looks like as text: a head line, then one line per question. The chat draws it as Claude Code draws the round itself (hooks/register.ts). */
+export const QUESTIONS = /^(Answered Claude's questions|Claude asked):\n· /
+type Round = { questions?: { question?: string; options?: { label?: string }[] }[]; answers?: Record<string, string>; annotations?: Record<string, { notes?: string }>; afkTimeoutMs?: number }
+
+export function questionText(record: unknown): string | undefined {
+  const { questions, answers = {}, annotations = {}, afkTimeoutMs } = (isRecord(record) ? record : {}) as Round
+  if (!Array.isArray(questions) || !questions.length) return undefined
+  const line = (s: unknown): string => String(s ?? '').replace(/\s+/g, ' ').trim()
+  return [
+    Object.keys(answers).length ? "Answered Claude's questions:" : 'Claude asked:',
+    ...questions.map((q) => {
+      const answer = answers[q.question ?? '']
+      const notes = annotations[q.question ?? '']?.notes
+      return `· ${line(q.question)}${answer === undefined ? ` (${(q.options ?? []).map((o) => line(o.label)).join(' / ')})` : ` → ${line(answer)}`}${notes ? ` (notes: ${line(notes)})` : ''}`
+    }),
+    ...(afkTimeoutMs ? [`No response after ${Math.round(afkTimeoutMs / 60_000)}m · continued without an answer`] : []),
+  ].join('\n')
+}
+
+/**
+ * Behind an edit the chat leaves out every call it has drawn before, and a round's own drawing needs a record that a
+ * changed row loses. So each round goes back with its text beside the call. Answers the entries to use, by id.
+ */
+function withQuestions(entries: readonly Entry[], doc: Doc): Map<string, Entry> {
+  const records = new Map(doc.rows.flatMap((m) => (m.toolResults ?? []).map((r) => [r.tool_use_id, questionText(r.result)] as const)))
+  const out = new Map<string, Entry>()
+  const written = new Set<string>()
+  for (const x of entries) {
+    const calls = (x.tool_calls ?? []).filter((c) => c.tool === 'AskUserQuestion' && records.get(c.id))
+    for (const c of calls) written.add(c.id)
+    if (calls.length) out.set(x.id, { ...x, text: [x.text, ...calls.map((c) => records.get(c.id))].filter(Boolean).join('\n\n') })
+    // The result is rebuilt too, or a resumed session would draw the round twice.
+    else if (x.tool_results?.some((r) => written.has(r.id))) out.set(x.id, x)
+  }
+  return out
+}
+
 /** The rows the engine is handed. */
-export function build(entries: readonly Entry[], doc: Doc, archive: string): Row[] {
+export function build(edited: readonly Entry[], doc: Doc, archive: string): Row[] {
+  const rounds = withQuestions(edited, doc)
+  const entries = edited.map((x) => rounds.get(x.id) ?? x)
   const position = new Map(doc.entries.map((x, i) => [x.id, i]))
   const note = (text: string): Row => ({ role: 'user', text: `${NOTE_PREFIX}\n${text}`, toolUses: [] })
   const merged = splitResponses(entries, doc, position)
+  // The API drops thinking behind the first change, summary lines with it: from there on they go back as text.
+  const same = entries.findIndex((x, i) => rounds.has(x.id) || canonical(x) !== canonical(doc.entries[i]))
+  const untouched = same < 0 ? entries.length : same
+  const isTouched = (at: number): boolean => doc.groups.lastIndexOf(doc.groups[at]!) >= untouched
   const out: Row[] = []
   let group: string | undefined
   let groupStart = 0
@@ -258,8 +349,8 @@ export function build(entries: readonly Entry[], doc: Doc, archive: string): Row
       continue
     }
     const row = doc.rows[at]!
-    const isSame = canonical(x) === canonical(doc.entries[at])
-    if (!isSame || at !== expected) mark()
+    const isSame = !rounds.has(x.id) && canonical(x) === canonical(doc.entries[at])
+    if ((!isSame && !rounds.has(x.id)) || at !== expected) mark()
     expected = at + 1
     if (doc.groups[at] !== group) {
       group = doc.groups[at]
@@ -274,6 +365,9 @@ export function build(entries: readonly Entry[], doc: Doc, archive: string): Row
     const response = x.role === 'assistant' ? merged.get(doc.groups[at]!) : undefined
     if (response) {
       if (response[0] === x) out.push(joined(response))
+    } else if (doc.entries[at]!.summary && isTouched(at)) {
+      out.splice(groupStart, 0, { role: 'assistant', text: x.text ?? '', toolUses: [] })
+      groupStart++
     } else if (isSame) out.push(...doc.hidden[at]!, row)
     else out.push(rebuilt(x, row))
   }
@@ -342,13 +436,14 @@ When you stop, the file is checked and becomes the main session's conversation. 
 - Medium: keep it if it is useful, rewrite it shorter if it is of little use.
 - Large: rewrite it down to the part that is useful, with the exact paths, names and numbers still needed.
 
-Most useful is the chat itself: the user's messages, and what you told the user in reply. The user scrolls back through it, and notes are hidden there, so a reply that lives on only in a note leaves a gap. Keep each answer to a message of the user's as a message of yours, in its place, also one you gave while still working (without the tool calls beside it): a short one whole, a long one shortened to what it answered, proposed or asked. Mere announcements of the next step can go. Then come decisions with their reasons, findings and unfinished work. Least useful are old tool calls, their output and your remarks between them; a long stretch of old work, notes of earlier edits included, can become one short account of where things stand.
+Most useful is the chat itself: the user's messages, and what you told the user in reply. The user scrolls back through it, and notes are hidden there, so a reply that lives on only in a note leaves a gap. Keep each answer to a message of the user's as a message of yours, in its place, also one you gave while still working (without the tool calls beside it): a short one whole, a long one shortened to what it answered, proposed or asked. Messages marked "summary" are lines the user saw in place of text you wrote between tool calls: keep the ones that answer the user or report a result. Mere announcements of the next step can go. Then come decisions with their reasons, findings and unfinished work. Least useful are old tool calls, their output and your remarks between them; a long stretch of old work, notes of earlier edits included, can become one short account of where things stand.
 
 Newer is more useful than older: the last exchanges stay nearly as they are, and the further back something lies, the lower you rate it and the shorter it gets.
 
 Rules:
 - Your replies are shortened in place. Anything you write anew goes into notes, each on a line of its own: {"id":"note1","role":"note","text":"..."}
 - Edit or delete a message the user wrote only if you are absolutely sure it is no longer relevant, or if it is a large paste. The user's rules and wishes stay in their own words. The same holds for user messages inside "attached".
+- What the user answered to your questions (AskUserQuestion) belongs to the chat too: keep such a call and its result as long as you would keep an answer of the user's. When the file is taken back, the full questions, the answers and the user's notes are written into the "text" beside the call, so shorten the call's input and its result to what else is still needed. Such a text from an earlier edit begins "Answered Claude's questions:" or "Claude asked:" and is drawn as a list: keep its form, one line per question.
 - Leave the newest messages alone. If nothing is useless, leave the file as it is.
 
 Format:

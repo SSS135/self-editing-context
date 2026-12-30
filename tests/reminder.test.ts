@@ -1,44 +1,38 @@
 import { expect, test } from 'claude-code/testing'
-import { isDue, messageText, notEditedText, stepText } from '../src/reminder'
+import { lineDue, messageText, notEditedText, sizeText, warningText } from '../src/reminder'
 
-/** The sizes at which reminders come while a conversation grows from `base`, its size at the start or after an edit. */
-function reminders(window: number, base = 33_000): number[] {
-  const at: number[] = []
+/** The lines that come while a conversation grows from `base`, its size at the start or after an edit: sizes in thousands, the warning with a "!". */
+function lines(window: number, base: number): string[] {
+  const at: string[] = []
   for (let tokens = base; tokens < window; tokens += 1000) {
-    if (!isDue({ tokens, window }, base, 0.6)) continue
-    at.push(tokens / 1000)
+    const due = lineDue({ tokens, window }, base)
+    if (!due) continue
+    at.push(`${tokens / 1000}${due === 'warning' ? '!' : ''}`)
     base = tokens
   }
   return at
 }
 
-test('at 60% and 32k before the summary', async () => {
-  expect(reminders(367_000)).toEqual([221, 335])
-  expect(reminders(167_000)).toEqual([101, 135])
-  expect(reminders(95_000)).toEqual([57, 63])
+test('the size after every 16k of growth, and one warning 32k before the cut', async () => {
+  expect(lines(167_000, 33_000)).toEqual(['49', '65', '81', '97', '113', '129', '135!'])
+  expect(lines(95_000, 33_000)).toEqual(['49', '63!'])
+  expect(lines(67_000, 33_000)).toEqual(['35!'])
 })
 
-test('in a small window only the second one', async () => {
-  expect(reminders(67_000)).toEqual([35])
+test('after an edit the growth counts from the new size', async () => {
+  expect(lines(167_000, 90_000)).toEqual(['106', '122', '135!'])
 })
 
-test('one step past both sizes brings one reminder', async () => {
-  expect(isDue({ tokens: 80_000, window: 95_000 }, 33_000, 0.6)).toBe(true)
-  expect(isDue({ tokens: 81_000, window: 95_000 }, 80_000, 0.6)).toBe(false)
+test('the first request of a session brings its size, one step past everything only the warning', async () => {
+  expect(lineDue({ tokens: 33_000, window: 367_000 }, 0)).toBe('size')
+  expect(lineDue({ tokens: 80_000, window: 95_000 }, 33_000)).toBe('warning')
+  expect(lineDue({ tokens: 94_000, window: 95_000 }, 65_000)).toBe(undefined)
 })
 
-test('after an edit only the sizes above the new one come', async () => {
-  expect(reminders(95_000, 45_000)).toEqual([57, 63])
-  expect(reminders(95_000, 60_000)).toEqual([63])
-})
-
-test('the texts name size and room, and are clearer when the context is nearly full', async () => {
-  const mild = stepText({ tokens: 70_000, window: 108_000 })
-  expect(mild.includes('70k tokens, 65% of what fits; after about 38k more')).toBe(true)
-  expect(mild.includes('If much of it')).toBe(true)
-  expect(stepText({ tokens: 92_000, window: 108_000 }).includes('now, unless you are about to finish')).toBe(true)
-  expect(messageText({ tokens: 70_000, window: 108_000 }, 'x').includes('If the message starts something')).toBe(true)
-  expect(messageText({ tokens: 100_000, window: 108_000 }, 'x').includes('unless the message needs only a few steps')).toBe(true)
+test('the size line states facts, the warning asks for a call', async () => {
+  expect(sizeText({ tokens: 175_000, window: 367_000 })).toBe('Context: 175k tokens; at 367k it is cut automatically.')
+  expect(warningText({ tokens: 92_000, window: 108_000 }).startsWith('Your context holds 92k tokens, 85% of what fits; after about 16k more')).toBe(true)
+  expect(messageText({ tokens: 100_000, window: 108_000 }, 'x').includes('not from the user: your context holds 100k')).toBe(true)
 })
 
 test('Claude is told when nothing was edited, and whether that comes again by itself', async () => {

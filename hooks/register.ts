@@ -2,8 +2,8 @@
 // as a file, and the checked file becomes the conversation. Also in the middle of a turn.
 //
 // How it hangs together (docs/design.md has the reasons):
-//   turn.step            reads each conversation's size and reminds Claude of it
-//   prompt.submit        repeats a reminder with each message of the person's until an edit: the work before it may be finished
+//   turn.step            reads each conversation's size, tells Claude, and warns it before the context is full
+//   prompt.submit        repeats the warning with each message of the person's until an edit: the work before it may be finished
 //   tool.call trim_context  Claude asks: the auto-compact threshold goes down until the engine has come
 //   session.compact      the engine's compaction arrives here and is answered with the edited rows
 //   tool.call wait_for_edit  a hidden tool of this mod: one slice of waiting for the fork
@@ -12,8 +12,8 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
-import { TOOL, isDue, messageText, notEditedText, stepText } from '../src/reminder'
-import { NOTE_PREFIX, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
+import { TOOL, isNearlyFull, lineDue, messageText, notEditedText, sizeText, warningText } from '../src/reminder'
+import { NOTE_PREFIX, QUESTIONS, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
 
 const PLUGIN = 'context-fork'
 const WAIT_TOOL = 'mcp__context-fork__wait_for_edit'
@@ -45,7 +45,7 @@ const FILE_TOOLS = new Set(['Read', 'Edit', 'Write', 'Grep', 'Glob', 'Bash', 'Po
 
 const progress = atom({ plugin: 'context-fork', key: 'edits' } as const, { attempts: {}, of: 10 } as Progress)
 
-/** One conversation: the main one (`main`) or a subagent's id. `first`: the size at the first request seen, for a subagent its start. `base`: the size after the last edit or at the last reminder. `isDue`: each message of the person's brings a reminder, until an edit. `isBlocked`: Claude Code refused to start the fork, so the person's next message starts the edit again. `notice`: a line for the person that is not shown yet. */
+/** One conversation: the main one (`main`) or a subagent's id. `first`: the size at the first request seen, for a subagent its start. `base`: the size after the last edit or at the last line about the size. `isDue`: each message of the person's brings the warning, until an edit. `isBlocked`: Claude Code refused to start the fork, so the person's next message starts the edit again. `notice`: a line for the person that is not shown yet. */
 type Loop = { tokens: number; window: number; first?: number; base: number; settling: number; isDue: boolean; isAsked: boolean; isBlocked?: boolean; notice?: string; steps: number }
 type Job = {
   loop: string
@@ -217,19 +217,21 @@ async function tellClaude($: Dollar, why: string, isRepeated: boolean, agentId: 
   await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: notEditedText(why, isRepeated) }] }, ...(agentId === undefined ? {} : { agentId }) }).catch(() => undefined)
 }
 
-/** Claude does not see how full its context is, so it is told (src/reminder.ts says when and how). The main conversation is told again with the person's messages, and only then if its turn is over. */
-async function remind($: Dollar, state: State, key: string, loop: Loop, first: number, agentId: string | undefined, isTurnOver: boolean): Promise<void> {
+/** Claude does not see how full its context is, so it is told (src/reminder.ts says when and how). The main conversation gets the warning again with the person's messages, and only then if its turn is over. */
+async function remind($: Dollar, state: State, key: string, loop: Loop, agentId: string | undefined, isTurnOver: boolean): Promise<void> {
   if (loop.isAsked || loop.settling || (await engineMode($)) === 'plan') return
   // Shrunk without an edit, by a rewind for example.
   if (loop.tokens < 0.9 * loop.base) loop.base = loop.tokens
-  if (!isDue(loop, loop.base, first)) return
+  const due = lineDue(loop, loop.base)
+  // After the last step of a turn nothing would read the size; the next turn's first step brings it.
+  if (!due || (due === 'size' && isTurnOver)) return
   const grown = loop.tokens - loop.base
   loop.base = loop.tokens
-  loop.isDue = agentId === undefined
+  loop.isDue = due === 'warning' && agentId === undefined
   await save($, state, key, loop)
   if (loop.isDue && isTurnOver) return
-  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: stepText(loop) }] }, ...(agentId === undefined ? {} : { agentId }) })
-  await record($, 'reminded', { loop: key, tokens: loop.tokens, window: loop.window, grown })
+  await $.session.append({ message: { type: 'user', content: [{ type: 'text', text: due === 'size' ? sizeText(loop) : warningText(loop) }] }, ...(agentId === undefined ? {} : { agentId }) })
+  await record($, due === 'size' ? 'told size' : 'reminded', { loop: key, tokens: loop.tokens, window: loop.window, grown })
 }
 
 async function runFork($: Dollar, job: Job, name: string, attempts: number, abandoned: Set<string>): Promise<void> {
@@ -323,7 +325,6 @@ async function editContext($: Dollar, rows: readonly SessionMessage[], agentId: 
 }
 
 export const register: Register = (on, options) => {
-  const first = Math.min(100, Math.max(1, Number(options.first) || 60)) / 100
   const attempts = Math.max(1, Math.floor(Number(options.attempts) || 10))
   const loops: State['loops'] = new Map()
   const jobs = new Set<Job>()
@@ -340,7 +341,7 @@ export const register: Register = (on, options) => {
     await $.tool.register({ name: 'wait_for_edit', description: 'Internal to the context-fork plugin.', isDeferred: true })
     await $.tool.register({
       name: 'trim_context',
-      description: 'Clears your own context: a fork of this conversation removes or shortens what is useless by now (old command output, file reads, finished work) and keeps requirements, findings, decisions and open work. It runs before your next step; then you go on with the smaller context. Call it when a piece of work is finished and the next one does not need its details, not in the middle of one. Each edit costs about as much as 40 further steps save, so not after every small task. State results you still need in a message first: earlier thinking is lost.',
+      description: 'Edits your own context: a fork of this conversation removes or shortens what is no longer needed and keeps requirements, decisions, findings and open work. It runs before your next step, and then you go on with the smaller context. Earlier thinking is lost. A smaller context costs less with every step and keeps you focused. When to use it is up to you.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       isDeferred: false,
     })
@@ -393,6 +394,8 @@ export const register: Register = (on, options) => {
     }
     if (!loop?.isDue || loop.isAsked || loop.settling || (await engineMode($)) === 'plan') return next(e)
     const tokens = Math.max(loop.tokens, loop.base)
+    // Shrunk without an edit since the warning, or due from a version that reminded earlier.
+    if (!isNearlyFull({ tokens, window: loop.window })) return next(e)
     // Stays due until an edit: this message may still belong to the work before it, and the next one not.
     await record($, 'reminded', { loop: 'main', tokens, with: 'message' })
     return next({ ...e, context: [...(e.context ?? []), messageText({ tokens, window: loop.window }, PLUGIN)] })
@@ -435,7 +438,7 @@ export const register: Register = (on, options) => {
       await save($, state, key, loop)
       await record($, 'size after', { loop: key, tokens: loop.tokens })
     }
-    await remind($, state, key, loop, first, e.agentId, !result.toolUses.length).catch(() => undefined)
+    await remind($, state, key, loop, e.agentId, !result.toolUses.length).catch(() => undefined)
     // The next message may come in a new process (a resumed session, /reload-plugins); its reminder states this size.
     if (loop.isDue) await save($, state, key, loop)
     return result
@@ -590,6 +593,18 @@ export const register: Register = (on, options) => {
     if (e.props.isExpanded || !e.props.text.trimStart().startsWith(NOTE_PREFIX)) return next(e)
     const { Box } = $.ui.resolve(e)
     return h(Box, null) as RenderElement
+  })
+
+  // A question round from before an edit, drawn as Claude Code draws one.
+  on('ui.render', { component: 'AssistantMessage' }, ($, e, next) => {
+    if (!QUESTIONS.test(e.props.text)) return next(e)
+    const { Box, Text } = $.ui.resolve(e)
+    const [head, ...lines] = e.props.text.split('\n')
+    const column = (width: number, text: string, isDim: boolean) => h(Box, { width, flexShrink: 0 }, h(Text, { dimColor: isDim }, text))
+    return h(Box, { flexDirection: 'column', marginTop: 1 },
+      h(Box, { flexDirection: 'row' }, column(2, '●', true), h(Text, null, head)),
+      h(Box, { flexDirection: 'row' }, column(5, '  ⎿', true),
+        h(Box, { flexDirection: 'column', flexGrow: 1, flexShrink: 1 }, ...lines.map((line) => h(Text, { dimColor: true, wrap: 'wrap' }, line))))) as RenderElement
   })
 
   on('ui.render', { plugin: 'context-fork', component: 'edited' }, ($, e) => {

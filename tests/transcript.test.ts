@@ -1,5 +1,5 @@
 import { expect, test } from 'claude-code/testing'
-import { attachments, build, check, pictures, render, serialize, type ApiMessage, type Entry } from '../src/transcript'
+import { QUESTIONS, attachments, build, check, pictures, questionText, render, serialize, type ApiMessage, type Entry } from '../src/transcript'
 
 const row = (role: 'user' | 'assistant', text: string, more: object = {}) => ({ role, text, toolUses: [], handle: `h-${role}-${text}-${JSON.stringify(more).length}`, ...more }) as any
 const call = (id: string, input: object = { path: id }) => row('assistant', '', { toolUses: [{ tool_use_id: id, tool: 'Read', input }], handle: `call-${id}` })
@@ -85,7 +85,7 @@ test('each structural fault is named', async () => {
   expect(problems((x) => [...x, x[0]!]).join()).toMatch(/twice/)
   expect(problems((x) => [...x, { id: 'z', role: 'user', text: 'hi' }]).join()).toMatch(/no such message/)
   expect(problems((x) => { x[2]!.tool_results![0]!.text = ' '; return x }).join()).toMatch(/no text/)
-  expect(problems((x) => { (x[0] as any).summary = 1; return x }).join()).toMatch(/unknown field/)
+  expect(problems((x) => { (x[0] as any).extra = 1; return x }).join()).toMatch(/unknown field/)
   expect(problems((x) => { x[0]!.role = 'assistant'; return x }).join()).toMatch(/role was/)
   expect(problems((x) => { x[0]!.text = LONG; return x }).join()).toMatch(/not smaller/)
   expect(problems((x) => { x[1]!.tool_calls![0]!.tool = 'Bash'; return x }).join()).toMatch(/was not in this message/)
@@ -103,6 +103,75 @@ test('a changed call takes the other calls of its response along', async () => {
   expect(calls[1]!.toolUses[0]!.text).toBe('stub')
   const at = rows.indexOf(calls[1]!)
   expect(rows.slice(at + 1).flatMap((m) => m.toolResults ?? []).map((t) => t.tool_use_id)).toEqual(['b', 'c'])
+})
+
+const SIGNED = btoa('\x08\x01\x12narration and a signature long enough to be cut somewhere in the middle of it')
+const summary = (text: string) => ({ type: 'thinking', thinking: `${text}\n\n`, signature: SIGNED })
+const S_ROWS = [row('user', 'why?'), thinking(1), thinking(2), call('a'), result('a', LONG), thinking(3), call('b'), result('b', LONG), row('assistant', 'done')]
+const S_API: ApiMessage[] = [
+  { role: 'user', content: [{ type: 'text', text: 'why?' }] },
+  { role: 'assistant', content: [{ type: 'thinking', thinking: '', signature: 'x' }, summary('because'), { type: 'tool_use', id: 'a' }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'a', content: LONG }] },
+  { role: 'assistant', content: [summary('found it'), { type: 'tool_use', id: 'b' }] },
+  { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'b', content: LONG }] },
+  { role: 'assistant', content: [{ type: 'text', text: 'done' }] },
+]
+
+test('summary lines are shown, and go back untouched before the first change, as text after it', async () => {
+  const d = render(S_ROWS, S_API, new Map())
+  expect(d.entries.filter((x) => x.summary).map((x) => x.text)).toEqual(['because', 'found it'])
+  expect(build(d.entries, d, '/o').map((m) => m.handle)).toEqual(S_ROWS.map((m) => m.handle))
+  const x: Entry[] = JSON.parse(d.text)
+  x.find((y) => y.tool_results?.[0]?.id === 'b')!.tool_results![0]!.text = 'stub'
+  const r = check(serialize(x), d)
+  if (!r.ok) throw new Error(r.problems.join())
+  const rows = build(r.entries, d, '/o')
+  expect(rows.slice(0, 5).map((m) => m.handle)).toEqual(S_ROWS.slice(0, 5).map((m) => m.handle))
+  const at = rows.findIndex((m) => m.text === 'found it')
+  expect(rows[at]!.handle).toBe(undefined)
+  expect(rows[at + 1]!.text.includes('/o') || rows[at - 1]!.text.includes('/o')).toBe(true)
+  expect(rows.some((m) => m.handle === 'think-3')).toBe(false)
+})
+
+test('a summary line outlives its call', async () => {
+  const d = render(S_ROWS, S_API, new Map())
+  const r = check(serialize((JSON.parse(d.text) as Entry[]).filter((x) => x.tool_calls?.[0]?.id !== 'a' && x.tool_results?.[0]?.id !== 'a')), d)
+  if (!r.ok) throw new Error(r.problems.join())
+  const rows = build(r.entries, d, '/o')
+  expect(rows.filter((m) => m.role === 'assistant').map((m) => m.text || m.toolUses[0]?.tool_use_id || m.handle)).toEqual(['because', 'found it', 'b', 'done'])
+})
+
+test('without a matching count the thinking stays hidden', async () => {
+  const d = render(S_ROWS, S_API.map((m) => ({ ...m, content: m.content.filter((b) => b.type !== 'thinking' || b.thinking !== '') })), new Map())
+  expect(d.entries.filter((x) => x.summary).map((x) => x.text)).toEqual(['found it'])
+})
+
+const ROUND = { questions: [{ question: 'Which colour?\n\nIt fades.', options: [{ label: 'Red' }, { label: 'Blue' }] }, { question: 'How high?', options: [{ label: '10 m' }] }], answers: { 'Which colour?\n\nIt fades.': 'Red', 'How high?': '10 m' }, annotations: { 'How high?': { notes: 'or\nmore' } } }
+
+test('a question round reads like in the chat', async () => {
+  expect(questionText(ROUND)).toBe("Answered Claude's questions:\n· Which colour? It fades. → Red\n· How high? → 10 m (notes: or more)")
+  expect(questionText({ ...ROUND, answers: {}, annotations: {}, afkTimeoutMs: 600000 })).toBe('Claude asked:\n· Which colour? It fades. (Red / Blue)\n· How high? (10 m)\nNo response after 10m · continued without an answer')
+  expect(QUESTIONS.test(questionText(ROUND)!)).toBe(true)
+  expect(questionText('refused')).toBe(undefined)
+})
+
+test('a question round goes back with its text, once, and is not called shortened', async () => {
+  const rows = [row('user', 'ask me'), row('assistant', '', { handle: 'ask', toolUses: [{ tool_use_id: 'q', tool: 'AskUserQuestion', input: { questions: [LONG] } }] }), row('user', '', { handle: 'answer', toolResults: [{ tool_use_id: 'q', text: 'q=Red', isError: false, result: ROUND }] }), call('a'), result('a', LONG), row('assistant', 'ok')]
+  const again = (from: any[], f: (x: Entry[]) => void) => {
+    const d = render(from, [], new Map())
+    const x: Entry[] = JSON.parse(d.text)
+    f(x)
+    const r = check(serialize(x), d)
+    if (!r.ok) throw new Error(r.problems.join())
+    return build(r.entries, d, '/o')
+  }
+  const first = again(rows, (x) => { x[4]!.tool_results![0]!.text = 'stub '.repeat(9) })
+  expect(first[1]!.text).toBe(questionText(ROUND)!)
+  expect(first[1]!.toolUses[0]!.tool_use_id).toBe('q')
+  expect(first[2]!.handle).toBe(undefined)
+  expect(first.findIndex((m) => m.text.includes('/o'))).toBe(3)
+  const second = again(first, (x) => { x.at(-2)!.tool_results![0]!.text = 's' })
+  expect(second.filter((m) => m.text.includes('Which colour')).map((m) => m.text)).toEqual([questionText(ROUND)!])
 })
 
 test('pasted pictures are found and keep their path', async () => {

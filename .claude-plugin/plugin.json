@@ -1,11 +1,10 @@
 {
   "name": "context-fork",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Claude can clear its own context: a fork of the session edits the transcript as a file, and the checked file becomes the conversation",
   "author": { "name": "Alexander Penkin" },
   "types": "./types/index.d.ts",
   "userConfig": {
-    "first": { "type": "number", "title": "First reminder at %", "description": "How full the context is, in percent, when Claude is first reminded that it can clear it. A second reminder follows 32k tokens before the context is full.", "default": 60 },
     "attempts": { "type": "number", "title": "Attempts", "description": "How many times the fork may hand in the file before the edit is reported as failed.", "default": 10 }
   }
 }

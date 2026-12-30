@@ -5,36 +5,32 @@ export const TOOL = 'mcp__context-fork__trim_context'
 /** `window`: the size at which Claude Code compacts by itself. */
 export type Fill = { tokens: number; window: number }
 
-/** The second reminder comes while this many tokens are left, never fewer. */
+/** Claude is told the size each time the context has grown by this much. */
+const STEP = 16_000
+/** The warning comes while this many tokens are left, never fewer. */
 const TOKENS_LEFT = 32_000
 
 const thousands = (n: number) => `${Math.round(n / 1000)}k`
 export const isNearlyFull = (f: Fill) => f.tokens >= f.window - TOKENS_LEFT
 
-/** Whether one of the two sizes was passed since `base`, the size after the last edit or at the last reminder. `first`: the share of `window` for the first one; in a small window the second would come before it and stands alone. */
-export function isDue(f: Fill, base: number, first: number): boolean {
-  const second = f.window - TOKENS_LEFT
-  return [Math.min(first * f.window, second), second].some((at) => at > base && at <= f.tokens)
+/** What Claude is told now. `base`: the size after the last edit or at the last line. The warning comes once, on the way past its size. */
+export function lineDue(f: Fill, base: number): 'size' | 'warning' | undefined {
+  if (isNearlyFull(f)) return base < f.window - TOKENS_LEFT ? 'warning' : undefined
+  return f.tokens - base >= STEP ? 'size' : undefined
 }
 
-const fill = (f: Fill) => `Your context holds ${thousands(f.tokens)} tokens, ${Math.round((100 * f.tokens) / f.window)}% of what fits`
+/** Only the facts: when to edit is up to Claude. */
+export const sizeText = (f: Fill): string => `Context: ${thousands(f.tokens)} tokens; at ${thousands(f.window)} it is cut automatically.`
+
+const fill = (f: Fill) => `our context holds ${thousands(f.tokens)} tokens, ${Math.round((100 * f.tokens) / f.window)}% of what fits`
 const room = (f: Fill) => `after about ${thousands(Math.max(1000, f.window - f.tokens))} more it is cut automatically, wherever you are in the work`
 
-/** Between two steps of a turn. Clearer once the context is nearly full. */
-export function stepText(f: Fill): string {
-  return isNearlyFull(f)
-    ? `${fill(f)}; ${room(f)}. Call ${TOOL} now, unless you are about to finish: it keeps what the work still needs.`
-    : `${fill(f)}; ${room(f)}. If much of it is no longer needed, call ${TOOL} at the next point where a piece of work is finished.`
-}
+/** Between two steps of a turn. */
+export const warningText = (f: Fill): string => `Y${fill(f)}; ${room(f)}. Call ${TOOL} now, unless you are about to finish: it keeps what the work still needs.`
 
 /** With a message of the person's. */
-export function messageText(f: Fill, plugin: string): string {
-  return `Note from the ${plugin} plugin, not from the user: ${fill(f).replace(/^Y/, 'y')}, from the work before this message; ${room(f)}. ${
-    isNearlyFull(f)
-      ? `Call ${TOOL} first, before you begin, unless the message needs only a few steps.`
-      : `If the message starts something that does not need the details of that work, call ${TOOL} first, before you begin.`
-  }`
-}
+export const messageText = (f: Fill, plugin: string): string =>
+  `Note from the ${plugin} plugin, not from the user: y${fill(f)}, from the work before this message; ${room(f)}. Call ${TOOL} first, before you begin, unless the message needs only a few steps.`
 
 /** After a call of the tool that edited nothing. */
 export function notEditedText(why: string, isRepeated: boolean): string {
