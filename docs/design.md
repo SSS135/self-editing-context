@@ -20,6 +20,7 @@
 | A response with several calls goes back as one row once any row of it was changed | A changed row no longer belongs to its old response; Claude Code then replaced the result of the call by "Tool result missing due to internal error" |
 | Claude decides when, there is no edit by growth | Owner decision, 2026-12-29. The automatic edit at every 100k (version 0.1) cost 25% more than plain Claude Code in the first benchmark chain and cut in the middle of work |
 | Reminders like Freehand's: every 100k of growth, once at 85%, mildly worded | Owner decision. Claude does not see its context size |
+| After a reminder every message of the person's that starts a turn brings it again, until an edit | A job ends with Claude's answer, so there is no step left for the call; in chain 2 none of 5 reminders inside a job was followed. With the message 4 of 4 new jobs began with an edit, 0 of 3 follow-ups (Opus 5.6, 50k). Sent once, a short follow-up would use it up |
 | A full context gets Claude Code's own summary | Owner decision |
 | Growth counts from the second request after an edit | Claude Code sends its tool, agent and skill lists again with that one (17k to 27k tokens) |
 | Two variables lower the threshold | Seen 2026-12-29 in a session whose window came from a Claude Code experiment (`autocompactSource: experiment`): the percent was ignored, 30 set against a threshold of 367k. The window variable alone starts an edit in a normal session; in such an experiment it is untested |

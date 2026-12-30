@@ -14,7 +14,7 @@ Written for Claude Code 2.1.358. An update can change the hook behaviour it reli
 ## In a session
 
 - Claude calls `trim_context` when a piece of work is finished and the next one does not need its details. The edit runs before its next step.
-- Claude is reminded at each 100k tokens of growth since the last edit or reminder, and once at 85% of the size where Claude Code compacts by itself. Subagents too. It may ignore a reminder. Reminders are not shown, only logged.
+- Claude is reminded at each 100k tokens of growth since the last edit or reminder, and once at 85% of the size where Claude Code compacts by itself. Subagents too. In the main conversation each later message you send that starts a turn brings the reminder again, until an edit: Claude then knows whether the new work still needs the old. It may ignore a reminder. Reminders are not shown, only logged.
 - `/edit-context` (terminal only) starts an edit by hand. The transcript shows it as `/compact by editing (context-fork)`.
 - `/compact` and the automatic compaction of a full context are Claude Code's own.
 - The spinner of the conversation being edited, main or subagent, reads "Editing context", with the attempt number from the second one on. After an edit a dim row marked ✂ stays in the conversation: tokens before, share of the text cut, and what the fork cut in its own words; the model never reads it. For a subagent, and for an edit that failed or changed nothing, it is a toast.
