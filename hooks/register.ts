@@ -22,8 +22,8 @@ const REQUESTS_TO_SETTLE = 2
 const COMMAND = 'edit-context'
 /** What the command writes after `/compact`: it marks the compaction this mod answers with an edit. */
 const MARK = 'by editing (context-fork)'
-/** Claude Code keeps this much of the window free and takes the threshold's percent from the rest. */
-const RESERVED = 20_000
+/** Claude Code compacts by itself this far below the window; used where it does not state its threshold. */
+const RESERVED = 33_000
 /** From this share of the window on, Claude Code's own compaction runs even while another conversation's edit has lowered the threshold. */
 const OWN_FROM = 0.95
 /** What brings the engine to compact at once. Where one of its experiments sets the window it ignores the percent, so the window goes down too. */
@@ -120,7 +120,7 @@ async function engineMode($: Dollar): Promise<unknown> {
 async function windowOf($: Dollar, agentId: string | undefined): Promise<number> {
   if (agentId === undefined) {
     const { context } = await $.session.usage({ breakdown: 'summary' })
-    return (context.breakdown?.rawMaxTokens ?? context.window) - RESERVED
+    return context.breakdown?.autoCompactThreshold ?? (context.breakdown?.rawMaxTokens ?? context.window) - RESERVED
   }
   const agent = (await $.agent.list()).find((a) => a.id === agentId)
   const models = (await $.settings.read({ key: 'modelSettings' }).catch(() => undefined)) as Record<string, { autoCompactWindow?: unknown }> | undefined
@@ -470,6 +470,8 @@ export const register: Register = (on, options) => {
     const loop = loops.get(e.agentId ?? 'main')
     if (!loop) return { deny: 'The size of this conversation is not known yet.' }
     if ((await engineMode($)) === 'plan') return { deny: 'No context edits in plan mode.' }
+    // A reminder outlives the summary Claude Code made right after it.
+    if (loop.settling) return { deny: 'This conversation was summarized or edited just now, so there is nothing to clear. Go on with the work.' }
     loop.isAsked = true
     await moveThreshold($, state)
     return { result: 'The context is edited before your next step.' }
