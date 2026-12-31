@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.0.2
+
+- Off where no fork can edit the context: sessions without the Agent tool or without a tool to edit files (`claude -p --tools Read`), and subagents that can only read. Before, Claude was offered a tool that failed there, and a session with Agent but no editing tools paid for a fork that could change nothing.
+- An edit whose fork Claude Code refuses to start is logged.
+
 ## 1.0.1
 
 - No more notifications about the edits of subagents.

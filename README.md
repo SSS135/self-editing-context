@@ -39,6 +39,7 @@ To turn it off: `claude plugin disable self-editing-context`.
 - **The spinner reads "Editing context"** during an edit. Afterwards a dim row marked ✂ says how large the context was, how much was cut and what. If an edit fails or changes nothing, the row gives the reason.
 - **Esc cancels the edit** and the turn. The context stays as it was.
 - **Subagents** are edited in the same way, without a message to you. The mod stays out of a workflow's agents: Claude Code starts no fork there, so a full context gets its own summary.
+- **It is off where it cannot work:** in sessions without the Agent tool or without a tool to edit files, such as `claude -p --tools Read`, and in subagents that can only read. Claude Code then summarizes as usual. Denying Claude the Agent tool with `--disallowedTools` or a permission rule does not turn it off.
 
 ## Benchmarks
 

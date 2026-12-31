@@ -43,6 +43,7 @@ The mod was called context-fork before 1.0.0; measurements and reports from that
 | The row for the person waits for the next request, 3 s at most | Written 300 ms after an edit it landed between the rows Claude Code was still storing |
 | Working copies go when their edit ends; after a cancel, once the fork has stopped | The fork may still be writing. A copy left by a crash goes after a day, longer than any edit may take |
 | Originals go with the age of the transcript (`cleanupPeriodDays`), not their own | A resumed session still points Claude to them. Folders named `context-fork`, from before 1.0.0, are left alone |
+| Off where no fork can edit: no tool, no lines about the size, Claude Code's summary (`src/ability.ts`, `whyNot`) | `--tools` without Agent makes `$.agent.spawn` throw; a fork has the tools of its parent, so without Edit, Write or a shell it changes nothing. `$.tool.list` misses Agent also when only the model is denied it, where a spawn works: a spawn under an unknown parent tells the two apart and starts nothing. `$.model.fork` is no way out: it has nothing to fork before a turn has ended, and `claude -p` is one turn |
 | A cancelled fork is stopped from a timer | A hook the user interrupted can make no more calls |
 
 ## What an edit loses

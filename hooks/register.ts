@@ -12,6 +12,7 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, RenderElement, SessionMessage } from 'claude-code'
 import type { Progress } from '../types'
+import { EDITORS, NO_EDITORS, canEditFiles, sessionLacks } from '../src/ability'
 import { FOLDER, removeFolder, sweep } from '../src/cleanup'
 import { TOOL, isNearlyFull, lineDue, messageText, notEditedText, sizeText, warningText } from '../src/reminder'
 import { NOTE_PREFIX, QUESTIONS, build, check, fixPrompt, forkPrompt, pictures, render, serialize, size, type ApiMessage, type Checked, type Doc } from '../src/transcript'
@@ -71,6 +72,10 @@ type State = {
   session: string
   /** The user's own threshold, while an edit has lowered it. */
   threshold?: Threshold
+  /** Why no context can be edited in this session; looked up once. */
+  lacks?: { why: string | undefined }
+  /** Which of `EDITORS` each subagent has; a fork gets the same. */
+  tools: Map<string, Set<string>>
 }
 type Threshold = Record<keyof typeof LOWERED, string | undefined>
 /** `left`: about how many tokens the edited context will have. */
@@ -121,9 +126,14 @@ async function isOurFork($: Dollar, agentId: string, jobs: ReadonlySet<Job>): Pr
   return (await $.agent.list()).some((a) => a.id === agentId && a.spawnedBy === PLUGIN)
 }
 
-/** Claude Code starts no fork inside a workflow's agent, so nothing can edit it: the mod stays out of it, and a full context gets Claude Code's summary. The list names every agent but those. */
-async function canEdit($: Dollar, agentId: string | undefined): Promise<boolean> {
-  return agentId === undefined || (await $.agent.list()).some((a) => a.id === agentId)
+/** Why this context cannot be edited, else undefined. The mod then stays out of it (no tool, no lines about the size), and a full context gets Claude Code's summary. */
+async function whyNot($: Dollar, state: State, agentId: string | undefined): Promise<string | undefined> {
+  state.lacks ??= { why: await sessionLacks($) }
+  if (state.lacks.why !== undefined || agentId === undefined) return state.lacks.why
+  // The list names every agent but a workflow's.
+  if (!(await $.agent.list()).some((a) => a.id === agentId)) return "Claude Code starts no fork inside a workflow's agent"
+  const tools = state.tools.get(agentId)
+  return tools && !canEditFiles(tools) ? NO_EDITORS : undefined
 }
 
 async function engineMode($: Dollar): Promise<unknown> {
@@ -244,7 +254,7 @@ async function runFork($: Dollar, job: Job, name: string, attempts: number, aban
     description: 'Edit context',
     prompt: forkPrompt(job.path, job.original, job.doc),
     ...(job.loop === 'main' ? {} : { parentAgentId: job.loop }),
-  })
+  }).catch((error: unknown) => ({ deny: error instanceof Error ? error.message : String(error) }))
   if (spawned.deny !== undefined) {
     job.failure = `the fork did not start: ${spawned.deny}`
     return
@@ -346,7 +356,7 @@ export const register: Register = (on, options) => {
   const abandoned = new Set<string>()
   /** Working copies to delete, each with its fork. */
   const folders = new Map<string, string | undefined>()
-  const state: State = { loops, saved: {}, session: '' }
+  const state: State = { loops, saved: {}, session: '', tools: new Map() }
   /** An edit the person asked for with the command, and what came of it. */
   let request: { said: string } | undefined
 
@@ -355,12 +365,15 @@ export const register: Register = (on, options) => {
   on('session.start', async ($, e, next) => {
     const started = await next(e)
     await $.tool.register({ name: 'wait_for_edit', description: 'Internal to the self-editing-context plugin.', isDeferred: true })
-    await $.tool.register({
-      name: 'trim_context',
-      description: 'Edits your own context: a fork of this conversation removes or shortens what is no longer needed and keeps requirements, decisions, findings and open work. It runs before your next step, and then you go on with the smaller context. Earlier thinking is lost. A smaller context costs less with every step and keeps you focused. When to use it is up to you.',
-      inputSchema: { type: 'object', properties: {}, additionalProperties: false },
-      isDeferred: false,
-    })
+    // Registered only where it can work: a tool once hidden from a session stays hidden after a resume.
+    if ((await whyNot($, state, undefined)) === undefined) {
+      await $.tool.register({
+        name: 'trim_context',
+        description: 'Edits your own context: a fork of this conversation removes or shortens what is no longer needed and keeps requirements, decisions, findings and open work. It runs before your next step, and then you go on with the smaller context. Earlier thinking is lost. A smaller context costs less with every step and keeps you focused. When to use it is up to you.',
+        inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+        isDeferred: false,
+      })
+    }
     await $.command.register({ name: COMMAND, description: 'Let a fork of this session trim what is useless by now from the context', isTerminalOnly: true })
     await clearLeftover($)
     await follow($, state)
@@ -379,10 +392,22 @@ export const register: Register = (on, options) => {
     return started
   })
 
-  on('tool.offer', async ($, e, next) => (e.tool === WAIT_TOOL || (e.tool === TOOL && !(await canEdit($, e.agentId))) ? { isOffered: false } : next(e)))
+  on('tool.offer', async ($, e, next) => {
+    if (e.tool === WAIT_TOOL || (e.tool === TOOL && (await whyNot($, state, e.agentId)) !== undefined)) return { isOffered: false }
+    const offer = await next(e)
+    // Asked for each tool before an agent's first request, Claude Code's own ahead of this mod's.
+    if (e.agentId !== undefined && e.for === 'list') {
+      const tools = state.tools.get(e.agentId) ?? new Set()
+      state.tools.set(e.agentId, tools)
+      if (offer.isOffered && EDITORS.has(e.tool)) tools.add(e.tool)
+    }
+    return offer
+  })
 
   on('command.run', { command: COMMAND }, async ($) => {
     if (request) return { text: 'An edit is already running.', isTextDisplayOnly: true }
+    const lacks = await whyNot($, state, undefined)
+    if (lacks !== undefined) return { text: `The context cannot be edited in this session: ${lacks}.`, isTextDisplayOnly: true }
     const mine = (request = { said: '' })
     // Claude Code refuses to compact while a command's hook still runs, so the edit starts right after it.
     // `$.session.compact` would pass this mod's own hook by; `/compact` run as a command reaches it.
@@ -406,6 +431,8 @@ export const register: Register = (on, options) => {
     // Only a message of the person's that starts a turn: one typed into a running turn, or a task's notification, does not end the work before it.
     if (e.turnId !== undefined || e.command || !PERSON.has(e.origin.kind)) return next(e)
     await follow($, state)
+    // A warning can be left from a session that was resumed here with fewer tools.
+    if ((await whyNot($, state, undefined)) !== undefined) return next(e)
     const loop = loops.get('main')
     if (loop?.isBlocked && !loop.isAsked && !loop.settling && (await engineMode($)) !== 'plan') {
       loop.isBlocked = false
@@ -460,7 +487,7 @@ export const register: Register = (on, options) => {
       await save($, state, key, loop)
       await record($, 'size after', { loop: key, tokens: loop.tokens })
     }
-    if (await canEdit($, e.agentId)) await remind($, state, key, loop, e.agentId, !result.toolUses.length).catch(() => undefined)
+    if ((await whyNot($, state, e.agentId)) === undefined) await remind($, state, key, loop, e.agentId, !result.toolUses.length).catch(() => undefined)
     // The next message may come in a new process (a resumed session, /reload-plugins); its reminder states this size.
     if (loop.isDue) await save($, state, key, loop)
     return result
@@ -491,7 +518,7 @@ export const register: Register = (on, options) => {
     // Another conversation waits for its edit, and the lowered threshold brought this one here too.
     if (!byPerson && !byClaude && state.threshold && e.trigger !== 'manual' && loop.tokens < OWN_FROM * loop.window) return { skip: 'another context is being edited' }
     // The full context is edited in place of the summary; right after an edit or a summary that would not help.
-    const isOff = isPlan || !(await canEdit($, e.agentId))
+    const isOff = isPlan || (await whyNot($, state, e.agentId)) !== undefined
     const byEngine = e.trigger === 'auto' && !byClaude && !loop.settling && !isOff
     // Computed ahead for a summary that an edit will replace.
     if (e.trigger === 'precompute' && !isOff) return { skip: 'the context is edited when it is full' }
@@ -550,7 +577,8 @@ export const register: Register = (on, options) => {
 
   on('tool.call', { tool: TOOL }, async ($, e, next) => {
     if (e.agentId !== undefined && (await isOurFork($, e.agentId, jobs))) return { deny: 'You are the context editor. Edit the transcript file, then stop.' }
-    if (!(await canEdit($, e.agentId))) return { deny: "The context of a workflow's agent cannot be edited." }
+    const lacks = await whyNot($, state, e.agentId)
+    if (lacks !== undefined) return { deny: `This context cannot be edited: ${lacks}.` }
     const loop = loops.get(e.agentId ?? 'main')
     if (!loop) return { deny: 'The size of this conversation is not known yet.' }
     if ((await engineMode($)) === 'plan') return { deny: 'No context edits in plan mode.' }
