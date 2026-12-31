@@ -40,9 +40,36 @@ To turn it off: `claude plugin disable self-editing-context`.
 - **Esc cancels the edit** and the turn. The context stays as it was.
 - **Subagents** are edited in the same way, without a message to you. The mod stays out of a workflow's agents: Claude Code starts no fork there, so a full context gets its own summary.
 
+## Benchmarks
+
+### Long coding sessions
+
+We asked Claude to implement a release of Dask, DVC or Conan, one changelog item at a time. We ran seven comparisons across Opus 5.6, Sonnet 5.6 and Haiku 5.5. Each paired default Claude Code with Self-Editing Context 1.0.0 on the same prompts.
+
+Across the 11 edits in those comparisons, the median drop in context size was **85%**. The median edit took **45 seconds**.
+
+Totals for the six comparisons where both patches installed:
+
+| | Default | Self-Editing Context |
+|---|---:|---:|
+| API cost at list prices, including summaries and edits | $80.85 | $74.86 |
+| Time spent on prompts, summed across sessions | 1,013 min | 709 min |
+| New tests passed | 266 of 653 | 271 of 653 |
+| Existing tests passed | 12,198 of 12,204 | 12,198 of 12,204 |
+
+The mod cost **7.4% less** in total, though it cost more in two comparisons. The sessions took **30% less time** in total, but two default requests timed out. These single runs can’t tell us whether the savings or test differences would hold up on repeat runs.
+
+On DVC, the original Haiku High patch with the mod failed to install in two fresh containers. A [fresh run with the mod](docs/research/2026-12-31-benchmark.md#haiku-high-on-dvc-retry) installed and passed 28 of 133 new tests, versus 29 for default. Both passed all 662 existing tests. The totals above exclude this pair and the retry.
+
+[Results by model, including timeouts and the failed install](docs/research/2026-12-31-benchmark.md) · [Session data (CSV)](docs/research/2026-12-31-sessions.csv)
+
+### What survives an edit?
+
+In [earlier tests with version 0.5.0](docs/research/2026-12-31-benchmark.md#earlier-retention-tests), the mod kept the first-message rule in 25 of 25 ConPact sessions, versus 21 for default compaction. Simply keeping the first message and the most recent text also scored 25. On 21 Compact-Bench sessions the mod kept 24.4% of technical details verbatim, versus 20.7% for default compaction, but left nearly twice as much text.
+
 ## Cost
 
-An edit is not free: the fork reads your context from the cache and writes the edit, and the cache after the first change is written again.
+The fork reads your context from the cache and writes the edit. Claude Code then writes the cache again from the first change. In an [early recall test](docs/design.md#measured-2026-12-29) on Opus 5.6, both methods got almost every answer right:
 
 | | Context edit | `/compact` |
 |---|---|---|
@@ -50,7 +77,7 @@ An edit is not free: the fork reads your context from the cache and writes the e
 | Facts recalled afterwards | 45 of 45 | 44 of 45 |
 | Pause | 10 to 31 s | 14 to 15 s |
 
-Editing four larger saved contexts cost $1.7 to 2.5 each and took one to three minutes. There is no proof that the mod makes Claude Code cheaper or better overall: the recall test was too easy to tell the two apart, and a replay of published sessions estimated anything from 8% less to 18% more than the default. Details in [docs/design.md](docs/design.md) and [docs/research](docs/research).
+Editing four larger saved contexts cost $1.70 to $2.50 each and took one to three minutes. A [cost simulation](docs/research/2026-12-29-benchmark.md) on published sessions estimated anything from 8% less to 18% more than the default.
 
 An edit also loses things: Claude's thinking after the first changed message, pictures in changed messages (saved as files, with the path left in the text), and tools loaded through ToolSearch, which have to be searched again.
 
@@ -91,7 +118,7 @@ claude plugin test .
 claude --plugin-dir .
 ```
 
-How it works, the reasons and the measurements: [docs/design.md](docs/design.md). The mod was called context-fork before 1.0.0; reports in `docs/research` use that name.
+How it works, the reasons and the measurements: [docs/design.md](docs/design.md). The mod was called context-fork before 1.0.0; older reports in `docs/research` use that name.
 
 ## License
 

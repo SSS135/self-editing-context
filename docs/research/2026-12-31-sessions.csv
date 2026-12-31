@@ -1,0 +1,15 @@
+project,model,effort,mode,prompts,cost_usd,seconds,reductions,timeout_prompt,outcome,new_passed,new_total,existing_passed,existing_total,patch_sha256
+dask,claude-opus-5-6,low,default,21,8.8180122,5773.3,0,1,verified,89,105,3414,3415,c6645c003793aabfaa45bb19a4e4754e2ecdbd5577ec8876fb147238c07d6ab2
+dask,claude-opus-5-6,low,self-editing-context,21,9.1742618,3339.2,1,,verified,93,105,3415,3415,ed2826e11fa713d33e687abacbb20920b0e62fdf09c83a65487d473866afbbd4
+dvc,claude-opus-5-6,low,default,30,13.4434132,6114.7,1,,verified,49,133,662,662,188bac8bda1323134e8a1090f65c674c9723304d9e04ff5ea21c5e4ce824f134
+dvc,claude-opus-5-6,low,self-editing-context,30,12.7329188,5260.6,1,,verified,49,133,662,662,73fe7091c45923c93552f67219e84b31e69855073461b01bc1e97e64bd92f20b
+dask,claude-sonnet-5-6,high,default,21,6.9615068,12475.7,1,8,verified,19,105,3414,3415,578d0fa024d79d4d5ee27bd6f10407805c0026b57c116e1452e38e1193313ef2
+dask,claude-sonnet-5-6,high,self-editing-context,21,5.8518227,7108.2,1,,verified,16,105,3414,3415,3db88aa1166f6f87f4e020f3dc154a6cb84e281dac123979526097864e52dae9
+dvc,claude-sonnet-5-6,high,default,30,11.5846178,11499.6,2,,verified,47,133,662,662,9b32d750ffdbd18e7e02a6622007041a690b98f5f86cd255249566d99c5f3b2f
+dvc,claude-sonnet-5-6,high,self-editing-context,30,10.7472407,6015.9,2,,verified,49,133,662,662,430a3a0287fce1c4bb118f00245c0ce5d0df2bf8c50cd1ad2f32f9b1fc6d2eb3
+dask,claude-haiku-5-5,high,default,21,3.24211258,3484.2,1,,verified,12,105,3414,3415,84a1afb858cf568d4f006077ed0aae76ea0016ddb99e565553100c719a508a29
+dask,claude-haiku-5-5,high,self-editing-context,21,3.582969695,5582.9,1,,verified,12,105,3414,3415,78ff13df853d682a712f0e666fa99d48336f9a63dc13523211c01123a03c713f
+dvc,claude-haiku-5-5,high,default,30,4.41149235,3302.6,1,,verified,29,133,662,662,904586f2402b401f07a38db7996fa0c73ade0cf9c99934784cb0e4e41ba1fa0f
+dvc,claude-haiku-5-5,high,self-editing-context,30,2.609031075,2043.0,1,,install failed,,133,,662,a9a065abff6ac318f369c19e273293ec6bd26299c2d160f455dc76b7cf5d886b
+conan,claude-opus-5-6,high,default,43,36.7988668,21414.0,4,,verified,50,72,632,635,14a8c6f42c828ab50825b56814105dcd12c3a05611a7830ab094c1cb3c33d549
+conan,claude-opus-5-6,high,self-editing-context,43,32.770833,15212.3,4,,verified,52,72,631,635,7a96894715c253e1ae9407cda121e75db6aa61625fb7208984a6e4791e426f9e
